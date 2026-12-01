@@ -104,6 +104,15 @@ function diaSemana(data: string) {
   return new Date(a, m - 1, d).getDay();
 }
 
+/**
+ * Evento que já aconteceu: realizado no fechamento OU com data anterior a
+ * hoje (ex.: data alterada depois que a semana já foi fechada). Vai para
+ * a lista "Realizados"; os próximos são só os de hoje em diante.
+ */
+function jaPassou(e: { status: string; event_date: string }) {
+  return e.status === "realizado" || e.event_date < hojeISO();
+}
+
 const DIAS = ["Todo domingo", "Toda segunda", "Toda terça", "Toda quarta", "Toda quinta", "Toda sexta", "Todo sábado"];
 
 const STATUS: Record<string, { rotulo: string; classe: string }> = {
@@ -563,7 +572,7 @@ export default function EventosPage() {
 
     return eventos
       .filter((e) => Number(e.event_date.slice(0, 4)) === ano)
-      .filter((e) => (verRealizados ? e.status === "realizado" : e.status !== "realizado"))
+      .filter((e) => (verRealizados ? jaPassou(e) : !jaPassou(e)))
       .filter((e) => {
         if (!termo) return true;
         const obs = lerObservacoes(e.notes);
@@ -578,7 +587,7 @@ export default function EventosPage() {
   }, [eventos, ano, busca, verRealizados]);
 
   const qtdRealizados = eventos.filter(
-    (e) => Number(e.event_date.slice(0, 4)) === ano && e.status === "realizado"
+    (e) => Number(e.event_date.slice(0, 4)) === ano && jaPassou(e)
   ).length;
 
   // ---------------------------------------------------------
@@ -1614,7 +1623,10 @@ export default function EventosPage() {
             {eventosDoAno.map((evento) => {
               const fin = resumoFinanceiro(evento);
               const obs = lerObservacoes(evento.notes);
-              const st = STATUS[evento.status] || { rotulo: evento.status, classe: "bg-slate-100 text-slate-700" };
+              // Data já passou e ficou "agendado": mostra como realizado
+              const statusTela =
+                evento.status === "agendado" && jaPassou(evento) ? "realizado" : evento.status;
+              const st = STATUS[statusTela] || { rotulo: evento.status, classe: "bg-slate-100 text-slate-700" };
               const [a, m, d] = evento.event_date.split("-").map(Number);
               const dt = new Date(a, m - 1, d);
               const mostrarObs = obs.texto && !obs.texto.startsWith("Ocorrência criada automaticamente");
