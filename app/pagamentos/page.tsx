@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { supabase } from "@/lib/supabase";
-import { calcularCaixa, semDuplicadosAutomaticos } from "@/lib/caixa";
+import { calcularCaixa, semDuplicadosAutomaticos, aulaCantoDaSemana } from "@/lib/caixa";
 import { inicioDaSemana, fimDaSemana, semanaParaFechar, diaAnteriorISO } from "@/lib/semana";
 import { ajustesDaPessoa, somaAjustes, detalharPagamento } from "@/lib/despesas";
 import { bonificacoesDaSemana, nomeDoMes, type BonusDaSemana } from "@/lib/bonus";
@@ -63,6 +63,7 @@ type Fechamento = {
   marlon_amount: number;
 
   group_cash_amount: number;
+  net_result: number | null;
 
   rodrigo_paid: boolean;
 
@@ -215,7 +216,9 @@ function domingoDaSemana(date: Date) {
   return fimDaSemana(date);
 }
 
+// Sinal ou pagamento lançado na aba Eventos (já entrou no caixa)
 function isSignal(descricao: string) {
+  if (/^pagamento( |$)/.test(String(descricao || "").trim().toLowerCase())) return true;
 
   const d = String(descricao || "")
 
@@ -336,7 +339,62 @@ export default function PagamentosPage() {
 
   // Chave PIX de cada músico (cadastro de músicos)
   const [pixPorMusico, setPixPorMusico] = useState<Record<string, string>>({});
+  const [pixSocios, setPixSocios] = useState<{ rodrigo: string; marlon: string }>({ rodrigo: "", marlon: "" });
   const [pixCopiado, setPixCopiado] = useState<string | null>(null);
+
+  /**
+   * Copia nomes e valores da semana em texto simples, pronto para colar
+   * numa conversa do WhatsApp.
+   */
+  async function copiarRelatorio() {
+    const linhas: string[] = [];
+    linhas.push("*ViroMania — Pagamentos da semana*");
+    linhas.push(`${dataBR(semanaInicio)} a ${dataBR(semanaFim)}`);
+    linhas.push("");
+
+    if (pagamentosMusicos.length > 0) {
+      linhas.push("*Músicos*");
+      for (const item of pagamentosMusicos) {
+        linhas.push(`${item.nome}: ${moeda(item.total)}`);
+        const pix = pixPorMusico[item.musician_id];
+        linhas.push(pix ? `PIX: ${pix}` : "PIX: não cadastrado");
+        linhas.push("");
+      }
+    }
+
+    let totalSocios = 0;
+    if (fechamento) {
+      const aula = aulaCantoDaSemana(fechamento.week_start, fechamento.week_end);
+      const valorRodrigo = rodrigo + (aula?.valor || 0);
+      totalSocios = valorRodrigo + marlon;
+      linhas.push("*Sócios*");
+      linhas.push(
+        `Rodrigo: ${moeda(valorRodrigo)}${aula ? ` (inclui aula de canto ${moeda(aula.valor)})` : ""}`
+      );
+      if (pixSocios.rodrigo) linhas.push(`PIX: ${pixSocios.rodrigo}`);
+      linhas.push("");
+      linhas.push(`Marlon: ${moeda(marlon)}`);
+      if (pixSocios.marlon) linhas.push(`PIX: ${pixSocios.marlon}`);
+      linhas.push("");
+    }
+
+    const totalMus = pagamentosMusicos.reduce((s, item) => s + Number(item.total || 0), 0);
+    linhas.push(`*Total: ${moeda(totalMus + totalSocios)}*`);
+
+    const texto = linhas.join("\n");
+    try {
+      await navigator.clipboard.writeText(texto);
+    } catch {
+      const campo = document.createElement("textarea");
+      campo.value = texto;
+      document.body.appendChild(campo);
+      campo.select();
+      document.execCommand("copy");
+      document.body.removeChild(campo);
+    }
+    setRelatorioCopiado(true);
+    window.setTimeout(() => setRelatorioCopiado(false), 2500);
+  }
 
   async function copiarPix(musicianId: string, chave: string) {
     try {
@@ -414,6 +472,8 @@ export default function PagamentosPage() {
     useState(true);
 
 
+
+  const [relatorioCopiado, setRelatorioCopiado] = useState(false);
 
   const [pagando, setPagando] =
 
@@ -549,7 +609,7 @@ export default function PagamentosPage() {
 
           .select(
 
-            "id,week_start,week_end,total_musicians,total_other_expenses,rodrigo_amount,marlon_amount,group_cash_amount,rodrigo_paid,marlon_paid,rodrigo_payment_date,marlon_payment_date"
+            "id,week_start,week_end,total_musicians,total_other_expenses,rodrigo_amount,marlon_amount,group_cash_amount,net_result,rodrigo_paid,marlon_paid,rodrigo_payment_date,marlon_payment_date"
 
           )
 
@@ -568,7 +628,7 @@ export default function PagamentosPage() {
 
           .select(
 
-            "id,week_start,week_end,total_musicians,total_other_expenses,rodrigo_amount,marlon_amount,group_cash_amount,rodrigo_paid,marlon_paid,rodrigo_payment_date,marlon_payment_date"
+            "id,week_start,week_end,total_musicians,total_other_expenses,rodrigo_amount,marlon_amount,group_cash_amount,net_result,rodrigo_paid,marlon_paid,rodrigo_payment_date,marlon_payment_date"
 
           )
 
@@ -1275,13 +1335,22 @@ export default function PagamentosPage() {
 
       const { data: pixData, error: pixError } = await supabase
         .from("musicians")
-        .select("id,pix");
+        .select("id,name,pix");
       if (pixError) throw pixError;
       setPixPorMusico(
         Object.fromEntries(
           (pixData || []).map((m: any) => [String(m.id), String(m.pix || "").trim()])
         )
       );
+      // PIX de Rodrigo e Marlon, se estiverem no cadastro de músicos
+      const pixSocio = (nome: string) =>
+        String(
+          (pixData || []).find(
+            (m: any) =>
+              String(m.name || "").trim().toLowerCase().startsWith(nome) && String(m.pix || "").trim()
+          )?.pix || ""
+        ).trim();
+      setPixSocios({ rodrigo: pixSocio("rodrigo"), marlon: pixSocio("marlon") });
 
       setParticipacoes(
 
@@ -2356,14 +2425,55 @@ export default function PagamentosPage() {
 
 
 
+            {/* RESULTADO LÍQUIDO DA SEMANA */}
+            {fechamento && (
+              <section className="mb-4 rounded-xl bg-slate-900 p-3 text-white shadow-sm sm:p-4">
+                <p className="text-sm text-slate-400">Resultado líquido da semana</p>
+                <p className="mt-1 text-2xl font-bold sm:text-3xl">
+                  {moeda(Number(fechamento.net_result || 0))}
+                </p>
+                <p className="mt-1 text-xs text-slate-400">
+                  Valor realmente recebido (sinal + restante) − cachês dos músicos − despesas dos
+                  eventos + descontos. Não inclui bonificação nem aula de canto.
+                </p>
+                <div className="mt-3 grid grid-cols-3 gap-2 sm:gap-3">
+                  <div className="rounded-xl bg-white/10 p-2.5 sm:p-3">
+                    <p className="text-[11px] leading-tight text-slate-300 sm:text-sm">Rodrigo — 1/4</p>
+                    <p className="mt-1 text-base font-bold sm:text-xl">{moeda(rodrigo)}</p>
+                  </div>
+                  <div className="rounded-xl bg-white/10 p-2.5 sm:p-3">
+                    <p className="text-[11px] leading-tight text-slate-300 sm:text-sm">Marlon — 1/4</p>
+                    <p className="mt-1 text-base font-bold sm:text-xl">{moeda(marlon)}</p>
+                  </div>
+                  <div className="rounded-xl bg-white/10 p-2.5 sm:p-3">
+                    <p className="text-[11px] leading-tight text-slate-300 sm:text-sm">Caixa do grupo — 2/4</p>
+                    <p className="mt-1 text-base font-bold sm:text-xl">
+                      {moeda(Number(fechamento.group_cash_amount || 0))}
+                    </p>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* COPIAR PARA WHATSAPP */}
+            {(pagamentosMusicos.length > 0 || fechamento) && (
+              <button
+                type="button"
+                onClick={copiarRelatorio}
+                className={`mb-4 w-full rounded-xl px-4 py-3 text-sm font-bold text-white shadow-sm ${
+                  relatorioCopiado ? "bg-green-700" : "bg-green-600 hover:bg-green-700"
+                }`}
+              >
+                {relatorioCopiado
+                  ? "✓ Copiado! Agora é só colar na conversa do WhatsApp"
+                  : "📋 Copiar nomes e valores (para o WhatsApp)"}
+              </button>
+            )}
+
             <section className="mb-4 rounded-xl border border-slate-200 bg-white shadow-sm">
-
               <div className="border-b border-slate-200 p-3 sm:p-4">
-
                 <h2 className="text-base sm:text-lg font-extrabold">
-
                   Pagamentos dos músicos
-
                 </h2>
 
 
@@ -2603,6 +2713,11 @@ export default function PagamentosPage() {
                       "da semana",
                       ajustes
                     );
+                    // Aula de canto (R$ 200 todo dia 1º) paga junto com o Rodrigo
+                    const aula =
+                      tipo === "rodrigo"
+                        ? aulaCantoDaSemana(fechamento.week_start, fechamento.week_end)
+                        : null;
 
                     return (
 
@@ -2626,11 +2741,7 @@ export default function PagamentosPage() {
 
                           <p className="text-lg font-extrabold">
 
-                            {moeda(
-
-                              valor
-
-                            )}
+                            {moeda(valor + (aula?.valor || 0))}
 
                           </p>
 
@@ -2641,78 +2752,15 @@ export default function PagamentosPage() {
                             {detalhe}
                           </p>
                         )}
+                        {aula && (
+                          <p className="mt-1 text-right text-xs font-semibold text-amber-700">
+                            {moeda(valor)} da semana + {moeda(aula.valor)} aula de canto ({aula.mes})
+                          </p>
+                        )}
 
 
 
-                        <div className="mt-4 flex items-center justify-between gap-3">
-
-                          <span
-
-                            className={`rounded-full px-3 py-1 text-xs font-bold ${
-
-                              pago
-
-                                ? "bg-green-100 text-green-700"
-
-                                : "bg-amber-100 text-amber-700"
-
-                            }`}
-
-                          >
-
-                            {pago
-
-                              ? `Pago em ${dataBR(
-
-                                  data
-
-                                )}`
-
-                              : "Pendente"}
-
-                          </span>
-
-
-
-                          {!pago && (
-
-                            <button
-
-                              onClick={() =>
-
-                                pagarSocio(
-
-                                  tipo
-
-                                )
-
-                              }
-
-                              disabled={
-
-                                pagando ===
-
-                                tipo
-
-                              }
-
-                              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-
-                            >
-
-                              {pagando ===
-
-                              tipo
-
-                                ? "Registrando..."
-
-                                : "Marcar como pago"}
-
-                            </button>
-
-                          )}
-
-                        </div>
+                        
 
                       </div>
 

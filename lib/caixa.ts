@@ -1,14 +1,99 @@
 import { supabase } from "@/lib/supabase";
-import { lerAjuste, ehDesconto, totalPessoas, valorPessoa } from "@/lib/despesas";
+import { lerAjuste, ehDesconto, totalPessoas, valorPessoa, textoSemTag } from "@/lib/despesas";
 import { inicioDaSemana, dataISO } from "@/lib/semana";
 
 type AnyRow = Record<string, any>;
 
+/** Uma linha do extrato do caixa. */
+export type Movimento = {
+  data: string;
+  tipo: "Entrada" | "Saída";
+  categoria:
+    | "evento_fechamento"
+    | "evento_antes"
+    | "musico"
+    | "rodrigo"
+    | "marlon"
+    | "despesa"
+    | "bonus"
+    | "manual"
+    | "ajuste";
+  descricao: string;
+  observacao: string;
+  valor: number;
+  eventDate?: string;
+};
+
 export const MANUAL_PREFIX = "MANUAL_CAIXA";
 
-export function isSignal(description: string) {
+/** Descrição gravada nos pagamentos lançados pela aba Eventos. */
+export const PAGAMENTO_DESC = "Pagamento";
+
+/**
+ * Marca dos recebimentos de eventos antigos quitados de uma vez: o dinheiro
+ * já estava no saldo inicial do caixa, então eles NÃO entram no cálculo.
+ */
+export const QUITACAO_SEM_CAIXA = "QUITACAO_SEM_CAIXA";
+
+export function foraDoCaixa(notes: string | null | undefined) {
+  return String(notes || "").startsWith(QUITACAO_SEM_CAIXA);
+}
+
+/**
+ * Rodrigo e Marlon são pagos no fechamento, igual aos músicos: todo
+ * fechamento salvo conta como pago. Data = a gravada ou a segunda do
+ * fechamento (week_end). Retorna null se não houver valor.
+ */
+export function dataPagamentoSocio(
+  fechamento: Record<string, any>,
+  quem: "rodrigo" | "marlon"
+): string | null {
+  if (Number(fechamento[`${quem}_amount`] || 0) <= 0) return null;
+  const data = String(fechamento[`${quem}_payment_date`] || fechamento.week_end || "").slice(0, 10);
+  return data || null;
+}
+
+/**
+ * AULA DE CANTO DO RODRIGO
+ * Todo dia 1º o Rodrigo recebe R$ 200 da aula de canto. É pago junto com
+ * o fechamento da semana (terça a segunda) que contém o dia 1º, igual à
+ * bonificação: soma ao valor a pagar ao Rodrigo e sai do Caixa como uma
+ * saída própria. Não entra no rodrigo_amount (a divisão 50/50 fica igual).
+ * Novembro e dezembro/2026 já foram pagos por movimentação manual.
+ */
+export const AULA_CANTO_VALOR = 200;
+export const AULA_CANTO_DESDE = "2027-01-01";
+
+/** Aula de canto paga no fechamento desta semana (ou null). */
+export function aulaCantoDaSemana(semanaInicio: string, semanaFim: string) {
+  const inicio = String(semanaInicio || "").slice(0, 10);
+  const fim = String(semanaFim || "").slice(0, 10);
+  if (!inicio || !fim) return null;
+  const dia1 = `${fim.slice(0, 7)}-01`;
+  if (dia1 < inicio || dia1 > fim || dia1 < AULA_CANTO_DESDE) return null;
+  const [a, m] = dia1.split("-");
+  return { valor: AULA_CANTO_VALOR, mes: `${m}/${a}`, dia1 };
+}
+
+/** Parcela "Sinal" informada no cadastro do evento. */
+export function ehSinal(description: string) {
   const d = String(description || "").trim().toLowerCase();
   return d === "sinal" || d.startsWith("sinal ");
+}
+
+/** Pagamento (parcela, quitação antecipada) lançado na aba Eventos. */
+export function ehPagamentoEvento(description: string) {
+  const d = String(description || "").trim().toLowerCase();
+  return d === "pagamento" || d.startsWith("pagamento ");
+}
+
+/**
+ * Recebido ANTES do fechamento (sinal ou pagamentos lançados na aba
+ * Eventos). Entra no caixa na data do pagamento e o fechamento não
+ * mexe nele.
+ */
+export function isSignal(description: string) {
+  return ehSinal(description) || ehPagamentoEvento(description);
 }
 
 /**
@@ -123,7 +208,7 @@ export async function calcularCaixa(override?: {
         .gte("payment_date", startDate),
       supabase
         .from("event_expenses")
-        .select("event_id,amount,payment_date,notes")
+        .select("id,event_id,description,amount,payment_date,notes")
         .not("payment_date", "is", null),
       supabase
         .from("cash_transactions")
@@ -141,7 +226,9 @@ export async function calcularCaixa(override?: {
   }
 
   const closings = (closingsRes.data || []) as AnyRow[];
-  const receipts = semDuplicadosAutomaticos((receiptsRes.data || []) as AnyRow[]);
+  const receipts = semDuplicadosAutomaticos((receiptsRes.data || []) as AnyRow[]).filter(
+    (r) => !foraDoCaixa(r.notes)
+  );
   const revenues = (revenuesRes.data || []) as AnyRow[];
 
   const lastClosing = closings[0] || null;
@@ -245,15 +332,26 @@ export async function calcularCaixa(override?: {
   }
 
   let musicianReimbursements = 0;
+  // Reembolsos/descontos acertados no pagamento do músico (para o extrato)
+  const reembolsos: { musicianId: string; valor: number; data: string; descricao: string }[] = [];
   for (const d of expensesWithMusicians) {
     const semana = weekByEvent.get(String(d.event_id));
     for (const musicianId of Object.keys(lerAjuste(d.notes).musicos)) {
-      const pagoNaSemana = musicianRows.some(
+      const pago = musicianRows.find(
         (m) =>
           String(m.musician_id) === musicianId &&
           weekByEvent.get(String(m.event_id)) === semana
       );
-      if (pagoNaSemana) musicianReimbursements += valorPessoa(d.notes, musicianId);
+      if (pago) {
+        const v = valorPessoa(d.notes, musicianId);
+        musicianReimbursements += v;
+        reembolsos.push({
+          musicianId,
+          valor: v,
+          data: String(pago.payment_date).slice(0, 10),
+          descricao: String(d.description || "Despesa"),
+        });
+      }
     }
   }
 
@@ -265,15 +363,26 @@ export async function calcularCaixa(override?: {
   let marlonPaid = 0;
 
   for (const c of closings) {
-    if (c.rodrigo_paid && String(c.rodrigo_payment_date || "") >= startDate) {
+    if ((dataPagamentoSocio(c, "rodrigo") || "") >= startDate) {
       rodrigoPaid += Number(c.rodrigo_amount || 0);
     }
-    if (c.marlon_paid && String(c.marlon_payment_date || "") >= startDate) {
+    if ((dataPagamentoSocio(c, "marlon") || "") >= startDate) {
       marlonPaid += Number(c.marlon_amount || 0);
     }
   }
 
-  const partnersPaid = rodrigoPaid + marlonPaid;
+  // Aula de canto do Rodrigo: paga no fechamento da semana que tem o dia 1º
+  const aulasCanto = closings
+    .map((c) => {
+      const aula = aulaCantoDaSemana(String(c.week_start), String(c.week_end));
+      if (!aula) return null;
+      const data = String(c.rodrigo_payment_date || c.week_end).slice(0, 10);
+      return data >= startDate ? { ...aula, data, closing: c } : null;
+    })
+    .filter(Boolean) as { valor: number; mes: string; data: string; closing: AnyRow }[];
+  const aulaCantoPaid = aulasCanto.reduce((s, a) => s + a.valor, 0);
+
+  const partnersPaid = rodrigoPaid + marlonPaid + aulaCantoPaid;
 
   const expensesPaid = allExpenses
     .filter((d) => String(d.payment_date) >= startDate)
@@ -333,7 +442,229 @@ export async function calcularCaixa(override?: {
     musiciansPaid + partnersPaid + expensesPaid + manualExits + bonusesPaid;
   const currentBalance = initialBalance + totalEntries - totalExits + adjustmentsTotal;
 
+  // ---------------------------------------------------------
+  // Extrato: todas as entradas e saídas desde o início do caixa
+  // ---------------------------------------------------------
+  const idsMusicos = [...new Set(musicianRows.map((m) => String(m.musician_id)))];
+  const idsEventosExtra = [
+    ...new Set([
+      ...musicianRows.map((m) => String(m.event_id)),
+      ...allExpenses.map((d) => String(d.event_id)),
+    ]),
+  ].filter((id) => !eventsById.has(id));
+
+  const [musNomesRes, evExtraRes] = await Promise.all([
+    idsMusicos.length
+      ? supabase.from("musicians").select("id,name").in("id", idsMusicos)
+      : Promise.resolve({ data: [], error: null }),
+    idsEventosExtra.length
+      ? supabase.from("events").select("id,name,event_date").in("id", idsEventosExtra)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+  if (musNomesRes.error) throw musNomesRes.error;
+  if (evExtraRes.error) throw evExtraRes.error;
+  const nomeMusico = new Map<string, string>();
+  for (const m of (musNomesRes.data || []) as AnyRow[]) nomeMusico.set(String(m.id), String(m.name));
+  for (const e of (evExtraRes.data || []) as AnyRow[]) eventsById.set(String(e.id), e);
+
+  const br = (d: string) => (d ? String(d).slice(0, 10).split("-").reverse().join("/") : "");
+  const extrato: Movimento[] = [];
+
+  for (const r of receiptsInPeriod) {
+    const ev = eventsById.get(revenueToEvent.get(String(r.event_revenue_id)) || "");
+    const desc = String(r.description || "");
+    extrato.push({
+      data: receiptDate(r),
+      tipo: "Entrada",
+      categoria: isSignal(desc) ? "evento_antes" : "evento_fechamento",
+      descricao: ev?.name || "Evento",
+      observacao: `${
+        ehSinal(desc) ? "Sinal" : ehPagamentoEvento(desc) ? "Pagamento do cliente" : "Recebido no fechamento"
+      }${ev?.event_date ? ` · evento de ${br(ev.event_date)}` : ""}`,
+      valor: Number(r.actual_amount || 0),
+      eventDate: ev?.event_date ? String(ev.event_date) : "",
+    });
+  }
+
+  // Cachês: um lançamento por músico por dia de pagamento
+  const cacheGrupos = new Map<string, { musicianId: string; data: string; valor: number; eventos: string[] }>();
+  for (const m of musicianRows) {
+    const data = String(m.payment_date).slice(0, 10);
+    const chave = `${m.musician_id}|${data}`;
+    const g = cacheGrupos.get(chave) || { musicianId: String(m.musician_id), data, valor: 0, eventos: [] };
+    g.valor += Number(m.event_cache || 0);
+    const ev = eventsById.get(String(m.event_id));
+    if (ev) g.eventos.push(`${ev.name} (${br(ev.event_date)})`);
+    cacheGrupos.set(chave, g);
+  }
+  for (const g of cacheGrupos.values()) {
+    extrato.push({
+      data: g.data,
+      tipo: "Saída",
+      categoria: "musico",
+      descricao: `Cachê ${nomeMusico.get(g.musicianId) || "músico"}`,
+      observacao: g.eventos.join(", "),
+      valor: g.valor,
+    });
+  }
+  for (const r of reembolsos) {
+    if (Math.abs(r.valor) < 0.01) continue;
+    extrato.push({
+      data: r.data,
+      tipo: r.valor > 0 ? "Saída" : "Entrada",
+      categoria: "musico",
+      descricao: `${r.valor > 0 ? "Reembolso" : "Desconto"} ${nomeMusico.get(r.musicianId) || "músico"}`,
+      observacao: r.descricao,
+      valor: Math.abs(r.valor),
+    });
+  }
+
+  for (const c of closings) {
+    const semana = `Fechamento ${br(String(c.week_start))} a ${br(String(c.week_end))}`;
+    const dataRodrigo = dataPagamentoSocio(c, "rodrigo");
+    const dataMarlon = dataPagamentoSocio(c, "marlon");
+    if (dataRodrigo && dataRodrigo >= startDate)
+      extrato.push({
+        data: dataRodrigo,
+        tipo: "Saída",
+        categoria: "rodrigo",
+        descricao: "Pagamento Rodrigo",
+        observacao: semana,
+        valor: Number(c.rodrigo_amount || 0),
+      });
+    if (dataMarlon && dataMarlon >= startDate)
+      extrato.push({
+        data: dataMarlon,
+        tipo: "Saída",
+        categoria: "marlon",
+        descricao: "Pagamento Marlon",
+        observacao: semana,
+        valor: Number(c.marlon_amount || 0),
+      });
+  }
+
+  for (const a of aulasCanto) {
+    extrato.push({
+      data: a.data,
+      tipo: "Saída",
+      categoria: "rodrigo",
+      descricao: "Aula de canto Rodrigo",
+      observacao: `Referente a ${a.mes} · paga junto com o Rodrigo no fechamento ${br(
+        String(a.closing.week_start)
+      )} a ${br(String(a.closing.week_end))}`,
+      valor: a.valor,
+    });
+  }
+
+  for (const d of allExpenses) {
+    if (String(d.payment_date) < startDate || ehDesconto(d.notes)) continue;
+    const v = Math.max(Number(d.amount || 0) - totalPessoas(d.notes), 0);
+    if (v < 0.01) continue;
+    const ev = eventsById.get(String(d.event_id));
+    extrato.push({
+      data: String(d.payment_date).slice(0, 10),
+      tipo: "Saída",
+      categoria: "despesa",
+      descricao: String(d.description || "Despesa"),
+      observacao: [ev ? `${ev.name} (${br(ev.event_date)})` : "", textoSemTag(d.notes)].filter(Boolean).join(" · "),
+      valor: v,
+    });
+  }
+
+  for (const b of (bonusRes.data || []) as AnyRow[]) {
+    const [a, m] = String(b.reference_month || "").split("-");
+    extrato.push({
+      data: String(b.payment_date).slice(0, 10),
+      tipo: "Saída",
+      categoria: "bonus",
+      descricao: "Bonificação mensal",
+      observacao: a && m ? `Referente a ${m}/${a}` : "",
+      valor: Number(b.total_amount || 0),
+    });
+  }
+
+  for (const t of manualTransactions) {
+    const ajuste = ehAjusteSaldo(t.notes);
+    extrato.push({
+      data: String(t.transaction_date).slice(0, 10),
+      tipo: String(t.direction) === "entrada" ? "Entrada" : "Saída",
+      categoria: ajuste ? "ajuste" : "manual",
+      descricao: String(t.description || (ajuste ? "Ajuste de saldo" : "Movimentação")),
+      observacao: ajuste
+        ? lerAjusteSaldo(t.notes).motivo
+        : String(t.notes || "").replace(`${MANUAL_PREFIX} | `, "").replace(MANUAL_PREFIX, "").trim(),
+      valor: Number(t.amount || 0),
+    });
+  }
+
+  // Mais recente primeiro; no mesmo dia: entradas, Rodrigo, Marlon, músicos, demais saídas
+  const ordemCategoria: Movimento["categoria"][] = [
+    "evento_fechamento",
+    "evento_antes",
+    "rodrigo",
+    "marlon",
+    "musico",
+    "manual",
+    "bonus",
+    "despesa",
+    "ajuste",
+  ];
+  const peso = (m: Movimento) =>
+    (m.tipo === "Entrada" ? 0 : 100) + ordemCategoria.indexOf(m.categoria);
+  extrato.sort((x, y) => y.data.localeCompare(x.data) || peso(x) - peso(y));
+
+  // ---------------------------------------------------------
+  // Última semana fechada (terça a segunda)
+  // ---------------------------------------------------------
+  const naSemana = (d: string) => !!weekStart && d >= weekStart && d <= weekEnd;
+  const soma = (lista: Movimento[]) => lista.reduce((s, x) => s + x.valor, 0);
+  const sinal = (x: Movimento) => (x.tipo === "Entrada" ? 1 : -1) * x.valor;
+
+  // Bonificação do mês passado
+  const hoje = new Date();
+  const mesPassado = new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1);
+  const refMesPassado = `${mesPassado.getFullYear()}-${String(mesPassado.getMonth() + 1).padStart(2, "0")}`;
+  const bonusMesRes = await supabase
+    .from("monthly_bonuses")
+    .select("reference_month,total_amount,paid,payment_date")
+    .gte("reference_month", `${refMesPassado}-01`)
+    .lt("reference_month", dataISO(new Date(hoje.getFullYear(), hoje.getMonth(), 1)));
+  if (bonusMesRes.error) throw bonusMesRes.error;
+  const bonusMes = ((bonusMesRes.data || []) as AnyRow[])[0] || null;
+
+  const semana = {
+    inicio: weekStart,
+    fim: weekEnd,
+    eventos: soma(
+      extrato.filter(
+        (x) => x.categoria === "evento_fechamento" && (naSemana(x.eventDate || "") || naSemana(x.data))
+      )
+    ),
+    sinais: soma(extrato.filter((x) => x.categoria === "evento_antes" && naSemana(x.data))),
+    manuaisEntrada: soma(extrato.filter((x) => x.categoria === "manual" && x.tipo === "Entrada" && naSemana(x.data))),
+    manuaisSaida: soma(extrato.filter((x) => x.categoria === "manual" && x.tipo === "Saída" && naSemana(x.data))),
+    musicos: extrato
+      .filter((x) => x.categoria === "musico" && naSemana(x.data))
+      .reduce((s, x) => s - sinal(x), 0),
+    rodrigo: lastClosing ? Number(lastClosing.rodrigo_amount || 0) : 0,
+    // Aula de canto paga junto com o Rodrigo neste fechamento (0 se não tiver dia 1º)
+    rodrigoAulaCanto: lastClosing
+      ? aulaCantoDaSemana(String(lastClosing.week_start), String(lastClosing.week_end))?.valor || 0
+      : 0,
+    marlon: lastClosing ? Number(lastClosing.marlon_amount || 0) : 0,
+    despesas: soma(extrato.filter((x) => x.categoria === "despesa" && naSemana(x.data))),
+    bonusMesPassado: {
+      referencia: `${refMesPassado.slice(5, 7)}/${refMesPassado.slice(0, 4)}`,
+      valor: bonusMes ? Number(bonusMes.total_amount || 0) : 0,
+      pago: !!bonusMes?.paid,
+      data: bonusMes?.payment_date ? String(bonusMes.payment_date).slice(0, 10) : "",
+      existe: !!bonusMes,
+    },
+  };
+
   return {
+    extrato,
+    semana,
     initialBalance,
     startDate,
     weekStart,
@@ -345,6 +676,7 @@ export async function calcularCaixa(override?: {
     musiciansPaid,
     rodrigoPaid,
     marlonPaid,
+    aulaCantoPaid,
     partnersPaid,
     expensesPaid,
     bonusesPaid,
@@ -409,31 +741,57 @@ export async function registrarAjusteSaldo(params: {
     throw new Error("O saldo informado é igual ao saldo atual. Nada a ajustar.");
   }
 
-  const { data: userData } = await supabase.auth.getUser();
-  const autor = userData?.user?.email || "usuário desconhecido";
+  // Sem histórico de ajustes (decisão do usuário): a diferença vai direto
+  // para o saldo de partida do caixa (cash_setup). Movimentações, eventos e
+  // fechamentos continuam iguais; só o saldo atual passa a ser o informado.
+  const setup = await carregarCaixaSetup();
+  const novoInicial = Math.round((setup.initialBalance + diferenca) * 100) / 100;
+  await salvarCaixaSetup(novoInicial, setup.startDate);
 
-  const hoje = new Date();
-  const dataHoje = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, "0")}-${String(hoje.getDate()).padStart(2, "0")}`;
-
-  const { error } = await supabase.from("cash_transactions").insert({
-    transaction_date: dataHoje,
-    description: `Ajuste de saldo: ${params.motivo.trim()}`,
-    transaction_type: "receita",
-    amount: Math.abs(diferenca),
-    direction: diferenca > 0 ? "entrada" : "saida",
-    notes: [
-      MANUAL_PREFIX,
-      AJUSTE_SALDO,
-      `por=${autor}`,
-      `de=${saldoAnterior.toFixed(2)}`,
-      `para=${params.saldoNovo.toFixed(2)}`,
-      params.motivo.trim(),
-    ].join(" | "),
-  });
-
-  if (error) throw error;
+  const depois = await calcularCaixa();
+  if (Math.abs(depois.currentBalance - params.saldoNovo) > 0.009) {
+    await salvarCaixaSetup(setup.initialBalance, setup.startDate);
+    throw new Error("Não foi possível ajustar o saldo. Nada foi alterado.");
+  }
 
   return { saldoAnterior, diferenca };
 }
 
-export type CaixaResultado = Awaited<ReturnType<typeof calcularCaixa>>;
+/**
+ * Apaga o histórico de ajustes de saldo SEM mudar o saldo atual:
+ * o total dos ajustes é somado ao saldo de partida (cash_setup)
+ * e depois os lançamentos de ajuste são removidos.
+ */
+export async function limparAjustesSaldo() {
+  const atual = await calcularCaixa();
+  const ids = atual.adjustments.map((a: AnyRow) => a.id);
+  if (ids.length === 0) return { quantidade: 0, saldo: atual.currentBalance };
+
+  const setup = await carregarCaixaSetup();
+  const novoInicial =
+    Math.round((setup.initialBalance + atual.adjustmentsTotal) * 100) / 100;
+
+  await salvarCaixaSetup(novoInicial, setup.startDate);
+
+  const { data: apagados, error } = await supabase
+    .from("cash_transactions")
+    .delete()
+    .in("id", ids)
+    .select("id");
+
+  if (error || (apagados || []).length === 0) {
+    // Nada foi apagado: volta o saldo de partida para não contar o ajuste duas vezes
+    await salvarCaixaSetup(setup.initialBalance, setup.startDate);
+    throw error || new Error("Sem permissão para apagar os ajustes. Nada foi alterado.");
+  }
+
+  const depois = await calcularCaixa();
+  if (Math.abs(depois.currentBalance - atual.currentBalance) > 0.009) {
+    throw new Error(
+      `Atenção: o saldo mudou de ${atual.currentBalance.toFixed(2)} para ${depois.currentBalance.toFixed(2)} ao limpar os ajustes. Confira o caixa.`
+    );
+  }
+  return { quantidade: ids.length, saldo: depois.currentBalance };
+}
+
+export type CaixaResultado =Awaited<ReturnType<typeof calcularCaixa>>;

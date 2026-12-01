@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { dataPagamentoSocio, aulaCantoDaSemana } from "@/lib/caixa";
 
 type Evento = {
   id: string;
@@ -691,13 +692,11 @@ export default function RelatoriosPage() {
     useMemo(() => {
       return fechamentos.reduce(
         (total, f) => {
+          const dataRodrigo = dataPagamentoSocio(f, "rodrigo") || "";
+          const dataMarlon = dataPagamentoSocio(f, "marlon") || "";
           const rodrigo =
-            f.rodrigo_paid &&
-            f.rodrigo_payment_date &&
-            f.rodrigo_payment_date >=
-              periodo.inicio &&
-            f.rodrigo_payment_date <=
-              periodo.fim
+            dataRodrigo >= periodo.inicio &&
+            dataRodrigo <= periodo.fim
               ? Number(
                   f.rodrigo_amount ||
                     0
@@ -705,22 +704,25 @@ export default function RelatoriosPage() {
               : 0;
 
           const marlon =
-            f.marlon_paid &&
-            f.marlon_payment_date &&
-            f.marlon_payment_date >=
-              periodo.inicio &&
-            f.marlon_payment_date <=
-              periodo.fim
+            dataMarlon >= periodo.inicio &&
+            dataMarlon <= periodo.fim
               ? Number(
                   f.marlon_amount ||
                     0
                 )
               : 0;
 
+          // Aula de canto do Rodrigo (paga no fechamento da semana do dia 1º)
+          const aula = aulaCantoDaSemana(f.week_start, f.week_end);
+          const dataAula = String(f.rodrigo_payment_date || f.week_end || "").slice(0, 10);
+          const aulaCanto =
+            aula && dataAula >= periodo.inicio && dataAula <= periodo.fim ? aula.valor : 0;
+
           return (
             total +
             rodrigo +
-            marlon
+            marlon +
+            aulaCanto
           );
         },
         0

@@ -72,11 +72,6 @@ function dataBR(data: string | null | undefined) {
   return String(data).slice(0, 10).split("-").reverse().join("/");
 }
 
-function ehSinal(descricao: string) {
-  const d = String(descricao || "").trim().toLowerCase();
-  return d === "sinal" || d.startsWith("sinal ");
-}
-
 export async function POST(request: NextRequest) {
   try {
     const { eventId } = await request.json();
@@ -129,51 +124,63 @@ export async function POST(request: NextRequest) {
     }
 
     /*
-     * SINAL
+     * RECEBIMENTOS (sinal, parcelas, quitação)
      */
-    let valorSinal = 0;
-    let dataSinal: string | null = null;
+    const pagamentos: { valor: number; data: string | null }[] = [];
 
     const { data: receitas } = await supabase
       .from("event_revenues")
-      .select("id")
+      .select("id,status,expected_amount")
       .eq("event_id", eventId);
 
-    if (receitas && receitas.length > 0) {
+    const receitasAtivas = (receitas || []).filter((r) => r.status !== "cancelado");
+
+    if (receitasAtivas.length > 0) {
       const { data: parcelas } = await supabase
         .from("event_revenue_receipts")
-        .select("description,expected_amount,actual_amount,expected_receipt_date,actual_receipt_date,status")
+        .select("actual_amount,actual_receipt_date,status")
         .in(
           "event_revenue_id",
-          receitas.map((r) => r.id)
-        );
+          receitasAtivas.map((r) => r.id)
+        )
+        .eq("status", "recebido");
 
+      // Agrupa por dia (um pagamento pode ser dividido entre receitas)
+      const porDia = new Map<string, number>();
       for (const p of parcelas || []) {
-        if (!ehSinal(p.description)) continue;
-        valorSinal += Number(p.actual_amount || p.expected_amount || 0);
-        dataSinal = dataSinal || p.actual_receipt_date || p.expected_receipt_date || null;
+        const d = String(p.actual_receipt_date || "").slice(0, 10);
+        porDia.set(d, (porDia.get(d) || 0) + Number(p.actual_amount || 0));
+      }
+      for (const [d, v] of [...porDia.entries()].sort()) {
+        if (v > 0) pagamentos.push({ valor: v, data: d || null });
       }
     }
 
     /*
      * DESCRIÇÃO
      */
-    const valorTotal = Number(evento.expected_amount || 0);
-    const restante = Math.max(valorTotal - valorSinal, 0);
+    // Evento com mais de uma receita (ex.: evento + aluguel de som): soma todas
+    const valorTotal =
+      receitasAtivas.length > 1
+        ? receitasAtivas.reduce((s, r) => s + Number(r.expected_amount || 0), 0)
+        : Number(evento.expected_amount || 0);
+    const recebido = pagamentos.reduce((s, p) => s + p.valor, 0);
+    const falta = Math.max(Math.round((valorTotal - recebido) * 100) / 100, 0);
+    const quitado = valorTotal > 0 && falta < 0.01;
     const obs = lerObservacoes(evento.notes);
 
     const descricao = [
       "🎵 VIROMANIA",
       "",
       `💰 Valor cobrado: ${moeda(valorTotal)}`,
-      valorSinal > 0
-        ? `💵 Sinal: ${moeda(valorSinal)}${dataSinal ? ` (recebido em ${dataBR(dataSinal)})` : ""}`
-        : "💵 Sem sinal",
-      evento.expected_receipt_date
-        ? `📅 ${valorSinal > 0 ? `Restante (${moeda(restante)})` : "Recebimento total"}: ${dataBR(
-            evento.expected_receipt_date
-          )}`
-        : "",
+      ...pagamentos.map((p) => `💵 ${moeda(p.valor)} pago${p.data ? ` dia ${dataBR(p.data)}` : ""}`),
+      quitado
+        ? recebido > valorTotal + 0.009
+          ? `✅ EVENTO QUITADO (recebido ${moeda(recebido - valorTotal)} a mais)`
+          : "✅ EVENTO QUITADO"
+        : `⏳ Falta receber: ${moeda(falta)}${
+            evento.expected_receipt_date ? ` (previsto ${dataBR(evento.expected_receipt_date)})` : ""
+          }`,
       evento.event_time
         ? `🕐 Horário: ${textoHorario(evento.event_time, obs.termino)}`
         : "🕐 Horário: Não informado",

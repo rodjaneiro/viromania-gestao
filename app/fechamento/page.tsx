@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
-import { semDuplicadosAutomaticos } from "@/lib/caixa";
+import { semDuplicadosAutomaticos, isSignal, aulaCantoDaSemana } from "@/lib/caixa";
 import { pagarBonificacoesDaSemana } from "@/lib/bonus";
 import {
   inicioDaSemana,
@@ -109,9 +109,9 @@ function dataISO(date: Date) {
   return `${ano}-${mes}-${dia}`;
 }
 
+// Sinal ou pagamento lançado na aba Eventos (já entrou no caixa)
 function isSinal(descricao: string) {
-  const d = String(descricao || "").trim().toLowerCase();
-  return d === "sinal" || d.startsWith("sinal ");
+  return isSignal(descricao);
 }
 
 function numeroBR(valor: string) {
@@ -142,8 +142,8 @@ export default function FechamentoPage() {
   const [despesasOriginais, setDespesasOriginais] = useState<Despesa[]>([]);
   const [musicos, setMusicos] = useState<Musico[]>([]);
   const [eventoAdicionandoMusico, setEventoAdicionandoMusico] = useState<string | null>(null);
-  const [musicoSelecionadoId, setMusicoSelecionadoId] = useState("");
-  const [cacheMusicoNovo, setCacheMusicoNovo] = useState("");
+  // Músicos marcados no "+ Adicionar músicos" do evento aberto
+  const [musicosSelecionados, setMusicosSelecionados] = useState<string[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -591,49 +591,57 @@ export default function FechamentoPage() {
     setMensagem('Pagamento alterado. Clique em "Salvar fechamento da semana" para gravar.');
   }
 
-  function adicionarMusicoAoEvento(evento: Evento) {
-    if (!musicoSelecionadoId) {
-      alert("Selecione o músico.");
-      return;
-    }
+  // Marca/desmarca um músico na lista de seleção do evento
+  function alternarSelecionado(id: string) {
+    setMusicosSelecionados((atual) =>
+      atual.includes(id) ? atual.filter((x) => x !== id) : [...atual, id]
+    );
+  }
 
-    const musico = musicos.find((item) => item.id === musicoSelecionadoId);
-    if (!musico) return;
+  /** Adiciona de uma vez todos os músicos marcados, com o cachê padrão de cada um. */
+  function adicionarMusicosAoEvento(evento: Evento) {
+    const novos = musicos.filter(
+      (m) =>
+        musicosSelecionados.includes(m.id) &&
+        !musicosEventos.some((item) => item.event_id === evento.id && item.musician_id === m.id)
+    );
 
-    if (
-      musicosEventos.some(
-        (item) =>
-          item.event_id === evento.id &&
-          item.musician_id === musico.id
-      )
-    ) {
-      alert("Esse músico já está lançado neste evento.");
-      return;
-    }
-
-    const cache = Number(cacheMusicoNovo || musico.cache || 0);
-    if (cache <= 0) {
-      alert("Informe o cachê do músico.");
+    if (novos.length === 0) {
+      alert("Marque os músicos que tocaram neste evento.");
       return;
     }
 
     setMusicosEventos((atual) => [
       ...atual,
-      {
+      ...novos.map((musico): MusicoEvento => ({
         id: "",
         event_id: evento.id,
         musician_id: musico.id,
         musician_name: musico.name,
-        event_cache: cache,
+        event_cache: Number(musico.cache || 0),
         payment_status: "pendente",
         payment_date: null,
-      },
+      })),
     ]);
 
     setEventoAdicionandoMusico(null);
-    setMusicoSelecionadoId("");
-    setCacheMusicoNovo("");
-    setMensagem('Músico adicionado. Clique em "Salvar fechamento da semana" para gravar.');
+    setMusicosSelecionados([]);
+    setMensagem(
+      `${novos.length} músico(s) adicionado(s). Confira os cachês e clique em "Salvar fechamento da semana" para gravar.`
+    );
+  }
+
+  /** Altera o cachê de um músico neste evento. */
+  function alterarCacheMusico(participante: MusicoEvento, valor: string) {
+    const cache = Number(String(valor).replace(",", "."));
+    setMusicosEventos((atual) =>
+      atual.map((item) =>
+        item.event_id === participante.event_id && item.musician_id === participante.musician_id
+          ? { ...item, event_cache: Number.isFinite(cache) ? cache : 0 }
+          : item
+      )
+    );
+    setMensagem('Cachê alterado. Clique em "Salvar fechamento da semana" para gravar.');
   }
 
   function removerMusicoDoEvento(participante: MusicoEvento) {
@@ -864,6 +872,19 @@ export default function FechamentoPage() {
   }
 
   async function salvarFechamento() {
+    // Músico de evento realizado sem cachê: provavelmente faltou preencher
+    const semCache = musicosEventos.filter(
+      (m) =>
+        Number(m.event_cache || 0) <= 0 &&
+        eventos.some((e) => e.id === m.event_id && e.status === "realizado")
+    );
+    if (semCache.length > 0) {
+      setErro(
+        `Preencha o cachê de: ${semCache.map((m) => m.musician_name).join(", ")} (campo em vermelho).`
+      );
+      return;
+    }
+
     try {
       setSaving(true);
       setErro("");
@@ -1026,11 +1047,12 @@ export default function FechamentoPage() {
             rodrigo_amount: rodrigoTotal,
             marlon_amount: marlonTotal,
             group_cash_amount: caixaGrupo,
-            rodrigo_paid: rodrigoPago,
-            marlon_paid: marlonPago,
-            // Mantém a data original do pagamento ao salvar de novo
-            rodrigo_payment_date: rodrigoPago ? rodrigoPagoData || dataISO(new Date()) : null,
-            marlon_payment_date: marlonPago ? marlonPagoData || dataISO(new Date()) : null,
+            // Rodrigo e Marlon são pagos no fechamento, igual aos músicos
+            // (mantém a data original ao salvar de novo)
+            rodrigo_paid: rodrigoTotal > 0,
+            marlon_paid: marlonTotal > 0,
+            rodrigo_payment_date: rodrigoTotal > 0 ? rodrigoPagoData || semanaFim : null,
+            marlon_payment_date: marlonTotal > 0 ? marlonPagoData || semanaFim : null,
       };
 
       const { error } = fechamentoId
@@ -1081,36 +1103,6 @@ export default function FechamentoPage() {
     }
   }
 
-
-  function pagarDistribuicao(
-    tipo: "rodrigo" | "marlon"
-  ) {
-    const valor = tipo === "rodrigo" ? rodrigoTotal : marlonTotal;
-    const jaPago = tipo === "rodrigo" ? rodrigoPago : marlonPago;
-
-    if (jaPago) return;
-
-    if (valor <= 0) {
-      alert("Não há valor para pagar nesta distribuição.");
-      return;
-    }
-
-    const nome = tipo === "rodrigo" ? "Rodrigo" : "Marlon";
-    const confirmar = window.confirm(
-      `Confirmar pagamento de ${nome} de ${moeda(valor)}?`
-    );
-    if (!confirmar) return;
-
-    if (tipo === "rodrigo") {
-      setRodrigoPago(true);
-      setRodrigoPagoData(dataISO(new Date()));
-    } else {
-      setMarlonPago(true);
-      setMarlonPagoData(dataISO(new Date()));
-    }
-
-    setMensagem(`Pagamento de ${nome} marcado. Clique em "Salvar fechamento da semana" para gravar.`);
-  }
 
   const eventosRealizados = eventos.filter(
     (evento) => evento.status === "realizado"
@@ -1231,6 +1223,8 @@ export default function FechamentoPage() {
   const reembolsosMarlon = ajustesDaPessoa(despesasRealizadas, "marlon");
 
   const rodrigoTotal = rodrigo + somaAjustes(reembolsosRodrigo);
+  // Aula de canto (R$ 200 todo dia 1º): paga junto com o Rodrigo nesta semana
+  const aulaCanto = aulaCantoDaSemana(semanaInicio, semanaFim);
   const marlonTotal = marlon + somaAjustes(reembolsosMarlon);
 
   function nomeMusico(id: string) {
@@ -1397,79 +1391,6 @@ export default function FechamentoPage() {
           />
 
         </section>
-
-        {/* RESULTADO */}
-
-        <section id="resultado-semana" className="mb-4 rounded-xl bg-slate-900 p-3 text-white shadow-sm sm:p-4">
-
-          <div className="mb-3">
-            <p className="text-sm text-slate-400">
-              Resultado líquido da semana
-            </p>
-
-            <p className="mt-1 text-2xl font-bold sm:text-3xl">
-              {moeda(resultadoLiquido)}
-            </p>
-
-            <p className="mt-1 text-xs text-slate-400">
-              Valor realmente recebido (sinal + restante) − cachês dos
-              músicos − despesas dos eventos + descontos
-            </p>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 sm:gap-3">
-
-            <div className="rounded-xl bg-white/10 p-2.5 sm:p-3">
-              <p className="text-[11px] leading-tight text-slate-300 sm:text-sm">
-                Rodrigo — 1/4
-              </p>
-
-              <p className="mt-1 text-base sm:text-xl font-bold">
-                {moeda(rodrigoTotal)}
-              </p>
-              {detalheSocio(rodrigo, reembolsosRodrigo) && (
-                <p className="mt-1 text-[10px] leading-tight text-slate-300 sm:text-xs">
-                  {detalheSocio(rodrigo, reembolsosRodrigo)}
-                </p>
-              )}
-            </div>
-
-            <div className="rounded-xl bg-white/10 p-2.5 sm:p-3">
-              <p className="text-[11px] leading-tight text-slate-300 sm:text-sm">
-                Marlon — 1/4
-              </p>
-
-              <p className="mt-1 text-base sm:text-xl font-bold">
-                {moeda(marlonTotal)}
-              </p>
-              {detalheSocio(marlon, reembolsosMarlon) && (
-                <p className="mt-1 text-[10px] leading-tight text-slate-300 sm:text-xs">
-                  {detalheSocio(marlon, reembolsosMarlon)}
-                </p>
-              )}
-            </div>
-
-            <div className="rounded-xl bg-white/10 p-2.5 sm:p-3">
-              <p className="text-[11px] leading-tight text-slate-300 sm:text-sm">
-                Caixa do grupo — 2/4
-              </p>
-
-              <p className="mt-1 text-base sm:text-xl font-bold">
-                {moeda(caixaGrupo)}
-              </p>
-            </div>
-
-          </div>
-
-          <div className="mt-4 border-t border-white/10 pt-4 text-xs text-slate-400 sm:mt-5 sm:pt-5 sm:text-sm">
-            O resultado acima não inclui bonificação
-            mensal. A bonificação é uma despesa separada
-            do caixa do grupo no final do mês.
-          </div>
-
-        </section>
-
-
 
         {/* EVENTOS */}
 
@@ -1727,7 +1648,7 @@ export default function FechamentoPage() {
                                 <div className="hidden grid-cols-[1.45fr_0.9fr_0.8fr_1.05fr_1fr_1fr] items-center gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500 lg:grid">
                                   <div>Descrição</div>
                                   <div>Valor previsto</div>
-                                  <div>Sinal recebido</div>
+                                  <div>Recebido antes</div>
                                   <div>Recebido no fechamento</div>
                                   <div>Aconteceu?</div>
                                   <div>Status</div>
@@ -1760,12 +1681,12 @@ export default function FechamentoPage() {
 
                                         <div>
                                           <span className="mb-1 block text-[10px] font-bold uppercase text-slate-500 lg:hidden">
-                                            Sinal recebido
+                                            Recebido antes
                                           </span>
                                           <p className={`font-bold ${sinalDaReceita(receita.id) > 0 ? "text-emerald-700" : "text-slate-400"}`}>
                                             {sinalDaReceita(receita.id) > 0
                                               ? moeda(sinalDaReceita(receita.id))
-                                              : "Sem sinal"}
+                                              : "Nada"}
                                           </p>
                                         </div>
 
@@ -1861,11 +1782,11 @@ export default function FechamentoPage() {
                                           ? receita.status === "recebido"
                                             ? `Total recebido: ${moeda(recebidoDaReceita(receita))}${
                                                 sinalDaReceita(receita.id) > 0
-                                                  ? ` (sinal ${moeda(sinalDaReceita(receita.id))} + fechamento ${moeda(restoDaReceita(receita))})`
+                                                  ? ` (antes ${moeda(sinalDaReceita(receita.id))} + fechamento ${moeda(restoDaReceita(receita))})`
                                                   : ""
                                               }. Entra no Caixa ao salvar o fechamento.`
                                             : sinalDaReceita(receita.id) > 0
-                                              ? `Sinal de ${moeda(sinalDaReceita(receita.id))} já está no Caixa. Digite quanto recebeu do restante.`
+                                              ? `${moeda(sinalDaReceita(receita.id))} já recebido antes (está no Caixa). Digite só o que recebeu agora.`
                                               : "Digite em \"Recebido no fechamento\" quanto você realmente recebeu."
                                           : "Receita marcada como não acontecida. Não entra no resultado da semana."}
                                       </div>
@@ -1896,92 +1817,96 @@ export default function FechamentoPage() {
                                     ? null
                                     : evento.id
                                 );
-                                setMusicoSelecionadoId("");
-                                setCacheMusicoNovo("");
+                                setMusicosSelecionados([]);
                               }}
                               className="w-full rounded-lg bg-blue-100 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-200 sm:w-auto sm:px-4"
                             >
-                              + Adicionar músico
+                              + Adicionar músicos
                             </button>
                           </div>
 
-                          {eventoAdicionandoMusico === evento.id && (
+                          {eventoAdicionandoMusico === evento.id && (() => {
+                            const jaNoEvento = new Set(musicosEvento.map((m) => m.musician_id));
+                            const disponiveis = musicos.filter((m) => !jaNoEvento.has(m.id));
+                            return (
                             <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-3 sm:p-4">
-                              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                                <div>
-                                  <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                                    Músico
-                                  </label>
-                                  <select
-                                    value={musicoSelecionadoId}
-                                    onChange={(e) => {
-                                      const id = e.target.value;
-                                      setMusicoSelecionadoId(id);
-                                      const musico = musicos.find(
-                                        (item) => item.id === id
-                                      );
-                                      if (musico?.cache) {
-                                        setCacheMusicoNovo(
-                                          String(musico.cache)
-                                        );
-                                      }
-                                    }}
-                                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm sm:px-3"
-                                  >
-                                    <option value="">Selecione...</option>
-                                    {musicos.map((musico) => (
-                                      <option
-                                        key={musico.id}
-                                        value={musico.id}
-                                      >
-                                        {musico.name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-
-                                <div>
-                                  <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                                    Cachê deste evento
-                                  </label>
-                                  <input
-                                    type="number"
-                                    step="0.01"
-                                    value={cacheMusicoNovo}
-                                    onChange={(e) =>
-                                      setCacheMusicoNovo(e.target.value)
-                                    }
-                                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm sm:px-3"
-                                    placeholder="0,00"
-                                  />
-                                </div>
-
-                                <div className="flex items-end gap-2">
+                              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-sm font-bold text-blue-900">
+                                  Marque quem tocou neste evento
+                                </p>
+                                {disponiveis.length > 0 && (
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      adicionarMusicoAoEvento(evento)
+                                      setMusicosSelecionados(
+                                        musicosSelecionados.length === disponiveis.length
+                                          ? []
+                                          : disponiveis.map((m) => m.id)
+                                      )
                                     }
-                                    className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white hover:bg-blue-700"
+                                    className="text-xs font-bold text-blue-700 underline"
                                   >
-                                    Adicionar
+                                    {musicosSelecionados.length === disponiveis.length
+                                      ? "Desmarcar todos"
+                                      : "Marcar todos"}
                                   </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEventoAdicionandoMusico(null);
-                                      setMusicoSelecionadoId("");
-                                      setCacheMusicoNovo("");
-                                    }}
-                                    className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-slate-600"
-                                  >
-                                    Cancelar
-                                  </button>
-                                </div>
+                                )}
                               </div>
+
+                              {disponiveis.length === 0 ? (
+                                <p className="text-sm text-slate-600">Todos os músicos já estão neste evento.</p>
+                              ) : (
+                                <div className="flex flex-wrap gap-2">
+                                  {disponiveis.map((m) => {
+                                    const marcado = musicosSelecionados.includes(m.id);
+                                    return (
+                                      <button
+                                        key={m.id}
+                                        type="button"
+                                        onClick={() => alternarSelecionado(m.id)}
+                                        className={`rounded-full border px-3 py-2 text-sm font-semibold transition ${
+                                          marcado
+                                            ? "border-blue-600 bg-blue-600 text-white"
+                                            : "border-slate-300 bg-white text-slate-700 hover:border-blue-400"
+                                        }`}
+                                      >
+                                        {marcado ? "✓ " : ""}
+                                        {m.name}
+                                        <span className={`ml-1 text-xs font-normal ${marcado ? "text-blue-100" : "text-slate-400"}`}>
+                                          {Number(m.cache || 0) > 0 ? moeda(Number(m.cache)) : "sem cachê"}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              <div className="mt-3 flex gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => adicionarMusicosAoEvento(evento)}
+                                  disabled={musicosSelecionados.length === 0}
+                                  className="flex-1 rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50 sm:flex-none"
+                                >
+                                  Adicionar {musicosSelecionados.length > 0 ? `${musicosSelecionados.length} ` : ""}selecionado(s)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEventoAdicionandoMusico(null);
+                                    setMusicosSelecionados([]);
+                                  }}
+                                  className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-slate-600"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                              <p className="mt-2 text-xs text-slate-500">
+                                Cada um entra com o cachê do cadastro. Depois é só alterar o valor na lista abaixo.
+                              </p>
                             </div>
-                          )}
+                            );
+                          })()}
 
                           {musicosEvento.length === 0 ? (
                             <div className="rounded-lg bg-slate-50 p-4 text-sm text-slate-500">
@@ -2012,7 +1937,7 @@ export default function FechamentoPage() {
                                   {musicosEvento.map(
                                     (musico) => (
                                       <tr
-                                        key={musico.id}
+                                        key={`${musico.event_id}-${musico.musician_id}`}
                                         className="border-t border-slate-100"
                                       >
                                         <td className="px-2 py-2 font-semibold sm:px-3 sm:py-3">
@@ -2031,9 +1956,23 @@ export default function FechamentoPage() {
                                         </td>
 
                                         <td className="px-2 py-2 sm:px-3 sm:py-3">
-                                          {moeda(
-                                            musico.event_cache
-                                          )}
+                                          <div className="flex items-center gap-1">
+                                            <span className="text-xs text-slate-500">R$</span>
+                                            <input
+                                              type="number"
+                                              inputMode="decimal"
+                                              step="0.01"
+                                              min="0"
+                                              aria-label={`Cachê de ${musico.musician_name}`}
+                                              value={Number.isFinite(musico.event_cache) ? musico.event_cache : 0}
+                                              onChange={(e) => alterarCacheMusico(musico, e.target.value)}
+                                              className={`w-24 rounded-lg border px-2 py-1.5 text-sm font-semibold ${
+                                                Number(musico.event_cache || 0) > 0
+                                                  ? "border-slate-300 bg-white"
+                                                  : "border-red-400 bg-red-50"
+                                              }`}
+                                            />
+                                          </div>
                                           {reembolsosDoMusicoNoEvento(musico.event_id, musico.musician_id).map((r, i) => (
                                             <span
                                               key={i}
@@ -2596,10 +2535,10 @@ export default function FechamentoPage() {
         <section className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 shadow-sm sm:mb-6 sm:p-5">
           <div className="mb-4">
             <h2 className="text-lg font-bold text-slate-800">
-              Pagamento da distribuição
+              Distribuição
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Os valores de Rodrigo e Marlon só saem do Caixa quando você confirmar o pagamento.
+              Rodrigo e Marlon são pagos ao salvar o fechamento, junto com os músicos.
             </p>
           </div>
 
@@ -2609,27 +2548,20 @@ export default function FechamentoPage() {
                 <div>
                   <p className="font-bold">Rodrigo</p>
                   <p className="text-lg font-bold text-slate-800">
-                    {moeda(rodrigoTotal)}
+                    {moeda(rodrigoTotal + (aulaCanto?.valor || 0))}
                   </p>
                   {detalheSocio(rodrigo, reembolsosRodrigo) && (
                     <p className="text-xs text-slate-500">
                       {detalheSocio(rodrigo, reembolsosRodrigo)}
                     </p>
                   )}
+                  {aulaCanto && (
+                    <p className="text-xs font-semibold text-amber-700">
+                      {moeda(rodrigoTotal)} da semana + {moeda(aulaCanto.valor)} aula de canto ({aulaCanto.mes})
+                    </p>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => pagarDistribuicao("rodrigo")}
-                  disabled={saving || rodrigoPago}
-                  className={`rounded-lg px-4 py-2 text-sm font-bold text-white ${
-                    rodrigoPago
-                      ? "bg-slate-400"
-                      : "bg-green-600"
-                  }`}
-                >
-                  {rodrigoPago ? "Pago" : "Pagar Rodrigo"}
-                </button>
               </div>
             </div>
 
@@ -2647,18 +2579,6 @@ export default function FechamentoPage() {
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => pagarDistribuicao("marlon")}
-                  disabled={saving || marlonPago}
-                  className={`rounded-lg px-4 py-2 text-sm font-bold text-white ${
-                    marlonPago
-                      ? "bg-slate-400"
-                      : "bg-green-600"
-                  }`}
-                >
-                  {marlonPago ? "Pago" : "Pagar Marlon"}
-                </button>
               </div>
             </div>
           </div>

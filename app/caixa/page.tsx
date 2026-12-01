@@ -6,7 +6,7 @@ import {
   MANUAL_PREFIX,
   calcularCaixa,
   registrarAjusteSaldo,
-  ehAjusteSaldo,
+  type Movimento,
 } from "@/lib/caixa";
 
 type AnyRow = Record<string, any>;
@@ -35,6 +35,9 @@ function parseValor(v: string) {
   return Number(normalizado);
 }
 
+// Quantas movimentações aparecem antes de clicar em "Ver tudo"
+const EXTRATO_INICIAL = 10;
+
 function dataBR(d: string) {
   if (!d || d.startsWith("1900")) return "-";
   return new Date(`${d.slice(0, 10)}T12:00:00`).toLocaleDateString("pt-BR");
@@ -48,6 +51,8 @@ export default function CaixaPage() {
 
   const [data, setData] = useState<AnyRow | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [buscaExtrato, setBuscaExtrato] = useState("");
+  const [verTudoExtrato, setVerTudoExtrato] = useState(false);
 
   // Ajuste de saldo (fica registrado no histórico)
   const [showAjuste, setShowAjuste] = useState(false);
@@ -86,18 +91,12 @@ export default function CaixaPage() {
         throw new Error("Informe o saldo real que está no caixa.");
       }
 
-      if (!ajuste.motivo.trim()) {
-        throw new Error("Informe o motivo do ajuste (ex.: rendimento da conta, correção).");
-      }
-
-      const { saldoAnterior, diferenca } = await registrarAjusteSaldo({
+      const { saldoAnterior } = await registrarAjusteSaldo({
         saldoNovo: valor,
         motivo: ajuste.motivo,
       });
 
-      setSuccess(
-        `Ajuste registrado: saldo de ${brl(saldoAnterior)} para ${brl(valor)} (${diferenca > 0 ? "+" : "−"}${brl(Math.abs(diferenca))}).`
-      );
+      setSuccess(`Saldo do caixa ajustado de ${brl(saldoAnterior)} para ${brl(valor)}.`);
       setShowAjuste(false);
       setAjuste({ valor: "", motivo: "" });
 
@@ -215,6 +214,21 @@ export default function CaixaPage() {
   }, []);
 
   // =========================================================
+  // EXTRATO: mostra só os mais recentes; busca ou "Ver tudo" mostram o resto
+  // =========================================================
+  const termoExtrato = buscaExtrato.trim().toLowerCase();
+  const extratoFiltrado: Movimento[] = ((data?.extrato || []) as Movimento[]).filter(
+    (m) =>
+      !termoExtrato ||
+      [dataBR(m.data), m.tipo, m.descricao, m.observacao, brl(m.valor)]
+        .join(" ")
+        .toLowerCase()
+        .includes(termoExtrato)
+  );
+  const extratoVisivel =
+    verTudoExtrato || termoExtrato ? extratoFiltrado : extratoFiltrado.slice(0, EXTRATO_INICIAL);
+
+  // =========================================================
   // INTERFACE
   // =========================================================
   return (
@@ -294,9 +308,8 @@ export default function CaixaPage() {
               <div>
                 <h2 className="text-base font-bold sm:text-lg">Ajustar saldo do caixa</h2>
                 <p className="text-sm text-slate-600">
-                  Informe quanto existe de verdade no caixa hoje. A diferença vira um
-                  lançamento com data, usuário e motivo, que fica no histórico de ajustes
-                  e não pode ser apagado pela tela.
+                  Informe quanto existe de verdade no caixa hoje. O saldo passa a ser esse
+                  valor; as movimentações, eventos e fechamentos não mudam.
                 </p>
               </div>
 
@@ -308,7 +321,7 @@ export default function CaixaPage() {
               </button>
             </div>
 
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid gap-4">
               <div>
                 <label className="mb-2 block text-sm font-semibold">
                   Saldo real em caixa hoje
@@ -323,18 +336,6 @@ export default function CaixaPage() {
                 />
               </div>
 
-              <div>
-                <label className="mb-2 block text-sm font-semibold">
-                  Motivo do ajuste
-                </label>
-                <input
-                  type="text"
-                  placeholder="Ex.: Rendimento da conta do grupo"
-                  value={ajuste.motivo}
-                  onChange={(e) => setAjuste({ ...ajuste, motivo: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 outline-none focus:border-amber-500"
-                />
-              </div>
             </div>
 
             {Number.isFinite(parseValor(ajuste.valor)) && (
@@ -374,7 +375,7 @@ export default function CaixaPage() {
                 disabled={saving}
                 className="rounded-lg bg-amber-600 px-5 py-3 text-sm font-bold text-white disabled:opacity-50"
               >
-                {saving ? "Registrando..." : "Registrar ajuste"}
+                {saving ? "Salvando..." : "Salvar saldo"}
               </button>
             </div>
           </section>
@@ -592,457 +593,73 @@ export default function CaixaPage() {
 
         {data && !loading && (
           <>
-            {/* CARDS */}
-            <div className="grid grid-cols-3 gap-2 sm:gap-3">
-
-              <div className="rounded-xl border bg-white p-2.5 shadow-sm sm:p-3">
-
-                <div className="text-[11px] sm:text-xs font-semibold uppercase text-slate-500">
-                  Saldo atual
-                </div>
-
-                <div className="mt-1 text-sm sm:text-xl font-bold">
-                  {brl(data.currentBalance)}
-                </div>
-
-              </div>
-
-              <div className="rounded-xl border border-green-200 bg-green-50 p-2.5 sm:p-3">
-
-                <div className="text-[11px] sm:text-xs font-semibold uppercase text-green-700">
-                  Entradas
-                </div>
-
-                <div className="mt-1 text-sm sm:text-xl font-bold text-green-700">
-                  {brl(data.totalEntries)}
-                </div>
-
-              </div>
-
-              <div className="rounded-xl border border-red-200 bg-red-50 p-2.5 sm:p-3">
-
-                <div className="text-[11px] sm:text-xs font-semibold uppercase text-red-700">
-                  Saídas
-                </div>
-
-                <div className="mt-1 text-sm sm:text-xl font-bold text-red-700">
-                  {brl(data.totalExits)}
-                </div>
-
-              </div>
-
-            </div>
-
             {/* RESUMO */}
-            <section className="mt-3 rounded-xl border bg-white p-3 shadow-sm sm:p-4">
-
-              <h2 className="text-base font-bold sm:text-lg">
-                Resumo do Caixa
-              </h2>
-
-              <p className="mb-4 text-sm text-slate-500">
-                Contando desde {dataBR(data.startDate)}
-                {data.weekEnd
-                  ? ` · último fechamento: ${dataBR(data.weekStart)} a ${dataBR(data.weekEnd)}`
-                  : ""}
-              </p>
-
-              <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-
-                <div className="rounded-lg bg-slate-50 p-2.5 text-xs sm:text-sm">
-                  <b>Saldo inicial</b>
-
-                  <div className="text-sm font-semibold sm:text-base">
-                    {brl(
-                      data.initialBalance
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-lg bg-green-50 p-2.5 text-xs sm:text-sm">
-                  <b>
-                    Restante recebido dos eventos
-                  </b>
-
-                  <div className="text-sm font-semibold sm:text-base text-green-700">
-                    {brl(
-                      data.eventEntries
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-lg bg-green-50 p-2.5 text-xs sm:text-sm">
-                  <b>
-                    Sinais recebidos
-                  </b>
-
-                  <div className="text-sm font-semibold sm:text-base text-green-700">
-                    {brl(
-                      data.signalsTotal
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-lg bg-green-50 p-2.5 text-xs sm:text-sm">
-                  <b>
-                    Entradas manuais
-                  </b>
-
-                  <div className="text-sm font-semibold sm:text-base text-green-700">
-                    {brl(
-                      data.manualEntries
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-lg bg-red-50 p-2.5 text-xs sm:text-sm">
-                  <b>
-                    Músicos pagos
-                  </b>
-
-                  <div className="text-sm font-semibold sm:text-base text-red-700">
-                    {brl(
-                      data.musiciansPaid
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-lg bg-red-50 p-2.5 text-xs sm:text-sm">
-                  <b>
-                    Rodrigo + Marlon
-                  </b>
-
-                  <div className="text-sm font-semibold sm:text-base text-red-700">
-                    {brl(
-                      data.partnersPaid
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-lg bg-red-50 p-2.5 text-xs sm:text-sm">
-                  <b>
-                    Despesas pagas
-                  </b>
-
-                  <div className="text-sm font-semibold sm:text-base text-red-700">
-                    {brl(
-                      data.expensesPaid
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-lg bg-red-50 p-2.5 text-xs sm:text-sm">
-                  <b>Bonificações pagas</b>
-
-                  <div className="text-sm font-semibold sm:text-base text-red-700">
-                    {brl(data.bonusesPaid)}
-                  </div>
-                </div>
-
-                <div className="rounded-lg bg-red-50 p-2.5 text-xs sm:text-sm">
-                  <b>
-                    Saídas manuais
-                  </b>
-
-                  <div className="text-sm font-semibold sm:text-base text-red-700">
-                    {brl(
-                      data.manualExits
-                    )}
-                  </div>
-                </div>
-
-                <div className="col-span-2 rounded-lg bg-amber-50 p-2.5 text-xs sm:text-sm">
-                  <b>Ajustes de saldo</b>
-                  <span className="ml-2 text-xs text-slate-500">
-                    ({data.adjustments.length}{" "}
-                    {data.adjustments.length === 1 ? "ajuste" : "ajustes"})
-                  </span>
-
-                  <div
-                    className={`text-sm font-semibold sm:text-base ${
-                      data.adjustmentsTotal >= 0 ? "text-green-700" : "text-red-700"
-                    }`}
-                  >
-                    {data.adjustmentsTotal >= 0 ? "+" : "−"}
-                    {brl(Math.abs(data.adjustmentsTotal))}
-                  </div>
-                </div>
-
-              </div>
-            </section>
-
-            {/* HISTÓRICO DE AJUSTES */}
-            <section className="mt-3 rounded-xl border border-amber-200 bg-white p-3 shadow-sm sm:p-4">
-              <h2 className="text-base font-bold sm:text-lg">Histórico de ajustes de saldo</h2>
-              <p className="text-sm text-slate-500">
-                Toda alteração no saldo do caixa fica registrada aqui, com data, usuário e motivo.
-              </p>
-
-              <div className="mt-4 overflow-x-auto">
-                {data.adjustments.length === 0 ? (
-                  <div className="rounded-lg bg-slate-50 p-6 text-center text-sm text-slate-500">
-                    Nenhum ajuste de saldo registrado.
-                  </div>
-                ) : (
-                  <><div className="space-y-2 md:hidden">
-                    {data.adjustments.map((a: AnyRow) => {
-                      const entrada = String(a.direction) === "entrada";
-                      return (
-                        <div key={a.id} className="rounded-lg border border-slate-200 p-3">
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="text-xs text-slate-500">
-                              {dataBR(String(a.transaction_date))}
-                              {a.created_at &&
-                                ` às ${new Date(a.created_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`}
-                            </div>
-                            <div className={`font-bold ${entrada ? "text-green-700" : "text-red-700"}`}>
-                              {entrada ? "+" : "−"}
-                              {brl(a.amount)}
-                            </div>
-                          </div>
-                          <div className="mt-1 text-sm font-semibold">{a.motivo || "-"}</div>
-                          <div className="mt-1 text-xs text-slate-500">
-                            {brl(a.saldoAnterior)} → {brl(a.saldoNovo)}
-                          </div>
-                          <div className="mt-1 break-all text-xs text-slate-400">{a.autor || "-"}</div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <table className="hidden w-full text-sm md:table">
-                    <thead>
-                      <tr className="border-b text-left">
-                        <th className="p-3">Data</th>
-                        <th className="p-3">Usuário</th>
-                        <th className="p-3">Motivo</th>
-                        <th className="p-3 text-right">Saldo antes</th>
-                        <th className="p-3 text-right">Saldo depois</th>
-                        <th className="p-3 text-right">Ajuste</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.adjustments.map((a: AnyRow) => {
-                        const entrada = String(a.direction) === "entrada";
-                        return (
-                          <tr key={a.id} className="border-b last:border-0">
-                            <td className="p-3 whitespace-nowrap">
-                              {dataBR(String(a.transaction_date))}
-                              {a.created_at && (
-                                <span className="block text-xs text-slate-400">
-                                  {new Date(a.created_at).toLocaleTimeString("pt-BR", {
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                  })}
-                                </span>
-                              )}
-                            </td>
-                            <td className="p-3">{a.autor || "-"}</td>
-                            <td className="p-3">{a.motivo || "-"}</td>
-                            <td className="p-3 text-right">{brl(a.saldoAnterior)}</td>
-                            <td className="p-3 text-right">{brl(a.saldoNovo)}</td>
-                            <td
-                              className={`p-3 text-right font-bold ${
-                                entrada ? "text-green-700" : "text-red-700"
-                              }`}
-                            >
-                              {entrada ? "+" : "−"}
-                              {brl(a.amount)}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table></>
-                )}
-              </div>
-            </section>
-
-            {/* MOVIMENTAÇÕES */}
-            <section className="mt-3 rounded-xl border bg-white p-3 shadow-sm sm:p-4">
-
-              <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-
+            <section className="rounded-xl border bg-white p-3 shadow-sm sm:p-4">
+              <div className="flex flex-wrap items-end justify-between gap-2">
                 <div>
-                  <h2 className="text-base font-bold sm:text-lg">
-                    Movimentações do Caixa
-                  </h2>
-
+                  <h2 className="text-base font-bold sm:text-lg">Resumo do Caixa</h2>
                   <p className="text-sm text-slate-500">
-                    Entradas e saídas lançadas manualmente.
+                    {data.semana.inicio
+                      ? `Última semana fechada: ${dataBR(data.semana.inicio)} a ${dataBR(data.semana.fim)}`
+                      : "Nenhum fechamento salvo ainda"}
                   </p>
                 </div>
-
-                <button
-                  onClick={() => {
-                    setShowForm(true);
-                    setError("");
-                    setSuccess("");
-                  }}
-                  className="rounded-lg bg-green-600 px-4 py-2 text-sm font-bold text-white"
-                >
-                  + Nova movimentação
-                </button>
-
+                <div className="rounded-xl border border-slate-300 bg-slate-900 px-4 py-2 text-right text-white">
+                  <div className="text-[11px] font-semibold uppercase text-slate-300">Saldo atual do caixa</div>
+                  <div className="text-xl font-extrabold sm:text-2xl">{brl(data.currentBalance)}</div>
+                </div>
               </div>
 
-              <div className="mt-4 overflow-x-auto">
-
-                {data.manualTransactions.filter((t: AnyRow) => !ehAjusteSaldo(t.notes)).length ===
-                0 ? (
-                  <div className="rounded-lg bg-slate-50 p-6 text-center text-sm text-slate-500">
-                    Nenhuma movimentação manual cadastrada.
+              <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
+                {(
+                  [
+                    ["Eventos recebidos no fechamento", data.semana.eventos, "entrada", ""],
+                    ["Sinais e pagamentos antecipados", data.semana.sinais, "entrada", "recebidos na semana"],
+                    ["Entradas manuais", data.semana.manuaisEntrada, "entrada", ""],
+                    ["Saídas manuais", data.semana.manuaisSaida, "saida", ""],
+                    ["Músicos pagos", data.semana.musicos, "saida", ""],
+                    [
+                      "Rodrigo",
+                      data.semana.rodrigo + data.semana.rodrigoAulaCanto,
+                      "saida",
+                      data.semana.rodrigoAulaCanto
+                        ? `inclui aula de canto ${brl(data.semana.rodrigoAulaCanto)}`
+                        : "",
+                    ],
+                    ["Marlon", data.semana.marlon, "saida", ""],
+                    ["Despesas pagas", data.semana.despesas, "saida", ""],
+                  ] as [string, number, "entrada" | "saida", string][]
+                ).map(([rotulo, valor, tipo, nota]) => (
+                  <div
+                    key={rotulo}
+                    className={`rounded-lg p-2.5 text-xs sm:text-sm ${tipo === "entrada" ? "bg-green-50" : "bg-red-50"}`}
+                  >
+                    <b>{rotulo}</b>
+                    <div
+                      className={`text-sm font-semibold sm:text-base ${
+                        tipo === "entrada" ? "text-green-700" : "text-red-700"
+                      }`}
+                    >
+                      {tipo === "entrada" ? "+" : "−"}
+                      {brl(valor)}
+                    </div>
+                    {nota && <div className="text-[11px] text-slate-500">{nota}</div>}
                   </div>
-                ) : (
-                  <><div className="space-y-2 md:hidden">
-                    {data.manualTransactions
-                      .filter((t: AnyRow) => !ehAjusteSaldo(t.notes))
-                      .map((item: AnyRow) => {
-                        const isEntrada = String(item.direction) === "entrada";
-                        const obs = String(item.notes || "")
-                          .replace(`${MANUAL_PREFIX} | `, "")
-                          .replace(MANUAL_PREFIX, "")
-                          .trim();
-                        return (
-                          <div key={item.id} className="rounded-lg border border-slate-200 p-3">
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <div className="font-semibold">{item.description}</div>
-                                <div className="text-xs text-slate-500">
-                                  {dataBR(String(item.transaction_date))} ·{" "}
-                                  {isEntrada ? "Entrada" : "Saída"}
-                                </div>
-                              </div>
-                              <div className={`shrink-0 font-bold ${isEntrada ? "text-green-700" : "text-red-700"}`}>
-                                {isEntrada ? "+" : "-"}
-                                {brl(item.amount)}
-                              </div>
-                            </div>
-                            {obs && <div className="mt-1 text-xs text-slate-500">{obs}</div>}
-                          </div>
-                        );
-                      })}
+                ))}
+
+                <div className="col-span-2 rounded-lg bg-amber-50 p-2.5 text-xs sm:text-sm md:col-span-4">
+                  <b>Bonificação do mês passado ({data.semana.bonusMesPassado.referencia})</b>
+                  <div className="text-sm font-semibold text-amber-800 sm:text-base">
+                    {data.semana.bonusMesPassado.existe ? brl(data.semana.bonusMesPassado.valor) : "Não calculada"}
+                    <span className="ml-2 text-xs font-normal text-slate-600">
+                      {data.semana.bonusMesPassado.existe
+                        ? data.semana.bonusMesPassado.pago
+                          ? `paga em ${dataBR(data.semana.bonusMesPassado.data)}`
+                          : "ainda não paga"
+                        : ""}
+                    </span>
                   </div>
-                  <table className="hidden w-full text-sm md:table">
-
-                    <thead>
-                      <tr className="border-b text-left">
-
-                        <th className="p-3">
-                          Data
-                        </th>
-
-                        <th className="p-3">
-                          Tipo
-                        </th>
-
-                        <th className="p-3">
-                          Descrição
-                        </th>
-
-                        <th className="p-3">
-                          Observação
-                        </th>
-
-                        <th className="p-3 text-right">
-                          Valor
-                        </th>
-
-                      </tr>
-                    </thead>
-
-                    <tbody>
-
-                      {data.manualTransactions.filter((t: AnyRow) => !ehAjusteSaldo(t.notes)).map(
-                        (item: AnyRow) => {
-
-                          const isEntrada =
-                            String(
-                              item.direction
-                            ) ===
-                            "entrada";
-
-                          const rawNotes =
-                            String(
-                              item.notes || ""
-                            );
-
-                          const displayNotes =
-                            rawNotes
-                              .replace(
-                                `${MANUAL_PREFIX} | `,
-                                ""
-                              )
-                              .replace(
-                                MANUAL_PREFIX,
-                                ""
-                              )
-                              .trim();
-
-                          return (
-                            <tr
-                              key={item.id}
-                              className="border-b last:border-0"
-                            >
-
-                              <td className="p-3">
-                                {new Date(
-                                  `${item.transaction_date}T12:00:00`
-                                ).toLocaleDateString(
-                                  "pt-BR"
-                                )}
-                              </td>
-
-                              <td className="p-3">
-
-                                <span
-                                  className={`inline-flex rounded-full px-2.5 py-1 text-xs font-bold ${
-                                    isEntrada
-                                      ? "bg-green-100 text-green-700"
-                                      : "bg-red-100 text-red-700"
-                                  }`}
-                                >
-                                  {isEntrada
-                                    ? "Entrada"
-                                    : "Saída"}
-                                </span>
-
-                              </td>
-
-                              <td className="p-3 font-medium">
-                                {
-                                  item.description
-                                }
-                              </td>
-
-                              <td className="p-3 text-slate-500">
-                                {displayNotes ||
-                                  "-"}
-                              </td>
-
-                              <td
-                                className={`p-3 text-right font-bold ${
-                                  isEntrada
-                                    ? "text-green-700"
-                                    : "text-red-700"
-                                }`}
-                              >
-                                {isEntrada
-                                  ? "+"
-                                  : "-"}
-                                {brl(
-                                  item.amount
-                                )}
-                              </td>
-
-                            </tr>
-                          );
-                        }
-                      )}
-
-                    </tbody>
-                  </table></>
-                )}
-
+                </div>
               </div>
             </section>
 
@@ -1051,8 +668,8 @@ export default function CaixaPage() {
 
               <h2 className="text-base font-bold sm:text-lg">Recebimentos de eventos</h2>
               <p className="text-sm text-slate-500">
-                Valores realmente recebidos desde {dataBR(data.startDate)}. O sinal
-                entra na data em que foi pago; o restante, na data em que foi recebido.
+                Valores realmente recebidos desde {dataBR(data.startDate)}. Sinais e pagamentos
+                lançados na aba Eventos entram na data em que foram pagos; o resto, no fechamento.
               </p>
 
               <div className="mt-3 overflow-x-auto">
@@ -1072,7 +689,7 @@ export default function CaixaPage() {
                           <div className="shrink-0 font-bold text-green-700">{brl(e.received)}</div>
                         </div>
                         <div className="mt-1 text-xs text-slate-500">
-                          Sinal {brl(e.signals)} · Restante {brl(e.rest)}
+                          Antes {brl(e.signals)} · No fechamento {brl(e.rest)}
                         </div>
                       </div>
                     ))}
@@ -1082,8 +699,8 @@ export default function CaixaPage() {
                       <tr className="border-b text-left">
                         <th className="p-2">Evento</th>
                         <th className="p-2">Data</th>
-                        <th className="p-2 text-right">Sinal</th>
-                        <th className="p-2 text-right">Restante</th>
+                        <th className="p-2 text-right">Recebido antes</th>
+                        <th className="p-2 text-right">No fechamento</th>
                         <th className="p-2 text-right">Entrou no caixa</th>
                       </tr>
                     </thead>
@@ -1099,6 +716,136 @@ export default function CaixaPage() {
                       ))}
                     </tbody>
                   </table></>
+                )}
+              </div>
+            </section>
+
+            {/* EXTRATO */}
+            <section className="mt-3 rounded-xl border bg-white p-3 shadow-sm sm:p-4">
+              <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+                <div>
+                  <h2 className="text-base font-bold sm:text-lg">Entradas e saídas</h2>
+                  <p className="text-sm text-slate-500">
+                    Tudo o que entrou e saiu do caixa desde {dataBR(data.startDate)}.
+                  </p>
+                </div>
+                <button
+                  onClick={() => {
+                    setShowForm(true);
+                    setError("");
+                    setSuccess("");
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                  }}
+                  className="rounded-lg bg-green-600 px-4 py-2 text-sm font-bold text-white"
+                >
+                  + Nova movimentação
+                </button>
+              </div>
+
+              <div className="mt-3 flex gap-2">
+                <input
+                  value={buscaExtrato}
+                  onChange={(e) => setBuscaExtrato(e.target.value)}
+                  placeholder="Buscar: evento, músico, data (ex.: 30/11), valor..."
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                {buscaExtrato && (
+                  <button
+                    onClick={() => setBuscaExtrato("")}
+                    className="shrink-0 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700"
+                  >
+                    Limpar
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-3">
+                {extratoVisivel.length === 0 ? (
+                  <div className="rounded-lg bg-slate-50 p-6 text-center text-sm text-slate-500">
+                    {termoExtrato ? "Nada encontrado nessa busca." : "Nenhuma movimentação no período."}
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-2 md:hidden">
+                      {extratoVisivel.map((m: Movimento, i: number) => {
+                        const entrada = m.tipo === "Entrada";
+                        return (
+                          <div key={`m-${i}`} className="rounded-lg border border-slate-200 p-3">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="font-semibold">{m.descricao}</div>
+                                <div className="text-xs text-slate-500">
+                                  {dataBR(m.data)} · {m.tipo}
+                                </div>
+                              </div>
+                              <div className={`shrink-0 font-bold ${entrada ? "text-green-700" : "text-red-700"}`}>
+                                {entrada ? "+" : "−"}
+                                {brl(m.valor)}
+                              </div>
+                            </div>
+                            {m.observacao && <div className="mt-1 text-xs text-slate-500">{m.observacao}</div>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <table className="hidden w-full text-sm md:table">
+                      <thead>
+                        <tr className="border-b text-left">
+                          <th className="p-2">Data</th>
+                          <th className="p-2">Tipo</th>
+                          <th className="p-2">Descrição</th>
+                          <th className="p-2">Observação</th>
+                          <th className="p-2 text-right">Valor</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {extratoVisivel.map((m: Movimento, i: number) => {
+                          const entrada = m.tipo === "Entrada";
+                          return (
+                            <tr key={`t-${i}`} className="border-b last:border-0">
+                              <td className="whitespace-nowrap p-2">{dataBR(m.data)}</td>
+                              <td className="p-2">
+                                <span
+                                  className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                                    entrada ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"
+                                  }`}
+                                >
+                                  {m.tipo}
+                                </span>
+                              </td>
+                              <td className="p-2 font-medium">{m.descricao}</td>
+                              <td className="p-2 text-slate-500">{m.observacao || "-"}</td>
+                              <td
+                                className={`whitespace-nowrap p-2 text-right font-bold ${
+                                  entrada ? "text-green-700" : "text-red-700"
+                                }`}
+                              >
+                                {entrada ? "+" : "−"}
+                                {brl(m.valor)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </>
+                )}
+
+                {termoExtrato ? (
+                  <p className="mt-2 text-center text-xs text-slate-500">
+                    {extratoFiltrado.length} movimentação(ões) encontrada(s).
+                  </p>
+                ) : (
+                  extratoFiltrado.length > EXTRATO_INICIAL && (
+                    <button
+                      onClick={() => setVerTudoExtrato((v) => !v)}
+                      className="mt-3 w-full rounded-lg border border-slate-300 bg-white py-2 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      {verTudoExtrato
+                        ? "Mostrar só as mais recentes"
+                        : `Ver tudo (${extratoFiltrado.length} movimentações)`}
+                    </button>
+                  )
                 )}
               </div>
             </section>
