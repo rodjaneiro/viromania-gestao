@@ -179,9 +179,17 @@ export async function salvarCaixaSetup(initialBalance: number, startDate: string
 export async function calcularCaixa(override?: {
   initialBalance: number;
   startDate: string;
+  /**
+   * Relatórios de períodos antigos: inclui recebimentos de eventos antigos
+   * quitados de uma vez (QUITACAO_SEM_CAIXA). O dinheiro entrou de verdade
+   * na data do evento; só não conta no caixa atual porque já estava no
+   * saldo conferido.
+   */
+  incluirForaDoCaixa?: boolean;
 }) {
+  const incluirForaDoCaixa = !!override?.incluirForaDoCaixa;
   const setup = override
-    ? { id: null, ...override }
+    ? { id: null, initialBalance: override.initialBalance, startDate: override.startDate }
     : await carregarCaixaSetup();
 
   const initialBalance = setup.initialBalance;
@@ -227,7 +235,7 @@ export async function calcularCaixa(override?: {
 
   const closings = (closingsRes.data || []) as AnyRow[];
   const receipts = semDuplicadosAutomaticos((receiptsRes.data || []) as AnyRow[]).filter(
-    (r) => !foraDoCaixa(r.notes)
+    (r) => incluirForaDoCaixa || !foraDoCaixa(r.notes)
   );
   const revenues = (revenuesRes.data || []) as AnyRow[];
 
