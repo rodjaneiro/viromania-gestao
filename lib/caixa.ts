@@ -1,6 +1,6 @@
 import { supabase } from "@/lib/supabase";
 import { lerAjuste, ehDesconto, totalPessoas, valorPessoa, textoSemTag } from "@/lib/despesas";
-import { inicioDaSemana, dataISO } from "@/lib/semana";
+import { inicioDaSemana, fimDaSemana, dataISO, diaAnteriorISO } from "@/lib/semana";
 
 type AnyRow = Record<string, any>;
 
@@ -186,6 +186,9 @@ export async function calcularCaixa(override?: {
    * saldo conferido.
    */
   incluirForaDoCaixa?: boolean;
+}, opcoes?: {
+  /** Qualquer dia da semana (terça a segunda) mostrada no resumo. Padrão: semana de hoje. */
+  semana?: string;
 }) {
   const incluirForaDoCaixa = !!override?.incluirForaDoCaixa;
   const setup = override
@@ -200,7 +203,7 @@ export async function calcularCaixa(override?: {
       supabase
         .from("weekly_closings")
         .select(
-          "id,week_start,week_end,rodrigo_amount,marlon_amount,rodrigo_paid,marlon_paid,rodrigo_payment_date,marlon_payment_date"
+          "id,week_start,week_end,rodrigo_amount,marlon_amount,rodrigo_paid,marlon_paid,rodrigo_payment_date,marlon_payment_date,group_cash_amount"
         )
         .order("week_end", { ascending: false }),
       supabase
@@ -239,9 +242,15 @@ export async function calcularCaixa(override?: {
   );
   const revenues = (revenuesRes.data || []) as AnyRow[];
 
-  const lastClosing = closings[0] || null;
-  const weekStart = lastClosing ? String(lastClosing.week_start) : "";
-  const weekEnd = lastClosing ? String(lastClosing.week_end) : "";
+  // Semana do resumo (terça a segunda): a escolhida na tela ou a de hoje
+  const refSemana = opcoes?.semana ? new Date(`${opcoes.semana}T12:00:00`) : new Date();
+  const weekStart = dataISO(inicioDaSemana(refSemana));
+  const weekEnd = dataISO(fimDaSemana(refSemana));
+  // Fechamento dessa semana (os antigos começavam na segunda anterior)
+  const lastClosing =
+    closings.find(
+      (c) => String(c.week_start) === weekStart || String(c.week_start) === diaAnteriorISO(weekStart)
+    ) || null;
 
   // ---------------------------------------------------------
   // Recebimentos de eventos
@@ -622,7 +631,7 @@ export async function calcularCaixa(override?: {
   extrato.sort((x, y) => y.data.localeCompare(x.data) || peso(x) - peso(y));
 
   // ---------------------------------------------------------
-  // Última semana fechada (terça a segunda)
+  // Semana do resumo (terça a segunda)
   // ---------------------------------------------------------
   const naSemana = (d: string) => !!weekStart && d >= weekStart && d <= weekEnd;
   const soma = (lista: Movimento[]) => lista.reduce((s, x) => s + x.valor, 0);
@@ -643,6 +652,7 @@ export async function calcularCaixa(override?: {
   const semana = {
     inicio: weekStart,
     fim: weekEnd,
+    fechada: !!lastClosing,
     eventos: soma(
       extrato.filter(
         (x) => x.categoria === "evento_fechamento" && (naSemana(x.eventDate || "") || naSemana(x.data))
@@ -661,6 +671,22 @@ export async function calcularCaixa(override?: {
       : 0,
     marlon: lastClosing ? Number(lastClosing.marlon_amount || 0) : 0,
     despesas: soma(extrato.filter((x) => x.categoria === "despesa" && naSemana(x.data))),
+    // O que ficou para o caixa do grupo nesta semana: 2/4 do que sobrou dos
+    // eventos depois de pagar músicos (e despesas), gravado no fechamento.
+    caixaGrupo: lastClosing ? Number(lastClosing.group_cash_amount || 0) : 0,
+    // Bonificação paga nesta semana (0 se não teve)
+    bonus: soma(extrato.filter((x) => x.categoria === "bonus" && naSemana(x.data))),
+    // Saldo do caixa no fim desta semana: o saldo atual menos tudo o que
+    // entrou/saiu depois da segunda-feira que fecha a semana.
+    saldoFim:
+      Math.round(
+        (initialBalance +
+          totalEntries -
+          totalExits +
+          adjustmentsTotal -
+          extrato.filter((x) => x.data > weekEnd).reduce((s, x) => s + sinal(x), 0)) *
+          100
+      ) / 100,
     bonusMesPassado: {
       referencia: `${refMesPassado.slice(5, 7)}/${refMesPassado.slice(0, 4)}`,
       valor: bonusMes ? Number(bonusMes.total_amount || 0) : 0,

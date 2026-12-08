@@ -11,6 +11,14 @@ import {
   QUITACAO_SEM_CAIXA,
   carregarCaixaSetup,
 } from "@/lib/caixa";
+import {
+  semanaAtual,
+  moverSemana,
+  inicioDaSemana,
+  fimDaSemana,
+  dataISO,
+  diaAnteriorISO,
+} from "@/lib/semana";
 
 /*
  * EVENTOS
@@ -104,25 +112,25 @@ function diaSemana(data: string) {
   return new Date(a, m - 1, d).getDay();
 }
 
-/**
- * Evento que já aconteceu: realizado no fechamento OU com data anterior a
- * hoje (ex.: data alterada depois que a semana já foi fechada). Vai para
- * a lista "Realizados"; os próximos são só os de hoje em diante.
- */
-function jaPassou(e: { status: string; event_date: string }) {
-  return e.status === "realizado" || e.event_date < hojeISO();
+// Miami: valor cobrado padrão de R$ 1.700 (cachê + locação de som, já somados)
+const MIAMI_TOTAL = 1700;
+const MIAMI = [{ description: "Evento", expected_amount: MIAMI_TOTAL }];
+function ehMiami(nome: string | null | undefined) {
+  return String(nome || "").toLowerCase().includes("miami");
 }
 
 const DIAS = ["Todo domingo", "Toda segunda", "Toda terça", "Toda quarta", "Toda quinta", "Toda sexta", "Todo sábado"];
 
 const STATUS: Record<string, { rotulo: string; classe: string }> = {
   agendado: { rotulo: "Agendado", classe: "bg-blue-100 text-blue-700" },
+  aguardando: { rotulo: "Aguardando fechamento", classe: "bg-amber-100 text-amber-800" },
   realizado: { rotulo: "Realizado", classe: "bg-green-100 text-green-700" },
   nao_realizado: { rotulo: "Não realizado", classe: "bg-red-100 text-red-700" },
 };
 
-const SITUACAO: Record<"quitado" | "parcial" | "aberto", { rotulo: string; classe: string }> = {
+const SITUACAO: Record<"quitado" | "encerrado" | "parcial" | "aberto", { rotulo: string; classe: string }> = {
   quitado: { rotulo: "Quitado", classe: "bg-green-600 text-white" },
+  encerrado: { rotulo: "Fechado", classe: "bg-orange-100 text-orange-800" },
   parcial: { rotulo: "Pago em parte", classe: "bg-amber-100 text-amber-800" },
   aberto: { rotulo: "A receber", classe: "bg-slate-100 text-slate-600" },
 };
@@ -151,13 +159,21 @@ export default function EventosPage() {
 
   const [ano, setAno] = useState(new Date().getFullYear());
   const [busca, setBusca] = useState("");
-  const [verRealizados, setVerRealizados] = useState(false);
+  // "semana" = eventos da semana escolhida (abre na semana de hoje)
+  // "proximos" = tudo que ainda não foi fechado; "arquivados" = já fechados
+  const [modo, setModo] = useState<"semana" | "proximos" | "arquivados">("semana");
+  const verRealizados = modo === "arquivados";
+  const [semana, setSemana] = useState(() => semanaAtual());
+  const semanaIni = dataISO(inicioDaSemana(new Date(`${semana}T12:00:00`)));
+  const semanaFim = dataISO(fimDaSemana(new Date(`${semana}T12:00:00`)));
+  const [semanasFechadas, setSemanasFechadas] = useState<Set<string>>(new Set());
 
   const [formAberto, setFormAberto] = useState(false);
   const [editando, setEditando] = useState<Evento | null>(null);
   const [form, setForm] = useState(FORM_VAZIO);
   const [salvando, setSalvando] = useState(false);
   const formRef = useRef<HTMLElement | null>(null);
+  const [carregado, setCarregado] = useState(false);
 
   const [mensagem, setMensagem] = useState("");
   const [erro, setErro] = useState("");
@@ -168,6 +184,8 @@ export default function EventosPage() {
   const [salvandoPgto, setSalvandoPgto] = useState(false);
   // Evento já quitado: mostra o campo para lançar valor a mais
   const [mostrarExtra, setMostrarExtra] = useState(false);
+  // Recebimento sendo corrigido (valor e data)
+  const [editandoRec, setEditandoRec] = useState<{ id: string; valor: string; data: string } | null>(null);
 
   // ---------------------------------------------------------
   // CARREGAMENTO
@@ -218,6 +236,17 @@ export default function EventosPage() {
       return;
     }
     setParcelas((par || []) as Parcela[]);
+
+    // Semanas já fechadas: os eventos delas vão para "Arquivados"
+    const { data: fech, error: fechError } = await supabase
+      .from("weekly_closings")
+      .select("week_start");
+    if (fechError) {
+      console.error(fechError);
+      return;
+    }
+    setSemanasFechadas(new Set(((fech || []) as any[]).map((f) => String(f.week_start).slice(0, 10))));
+    setCarregado(true);
   }
 
   // ---------------------------------------------------------
@@ -225,6 +254,18 @@ export default function EventosPage() {
   // Mantém as próximas ocorrências criadas automaticamente.
   // ---------------------------------------------------------
   async function receitasDoTemplate(template: Template, eventId: string, data: string) {
+    // Miami é fixo: R$ 1.300 de cachê + R$ 400 de aluguel de som
+    if (ehMiami(template.name)) {
+      return MIAMI.map((r) => ({
+        event_id: eventId,
+        ...r,
+        actual_amount: 0,
+        confirmed: true,
+        status: "pendente",
+        expected_receipt_date: adicionarDias(data, 1),
+      }));
+    }
+
     const { data: modelos, error } = await supabase
       .from("recurring_event_revenue_templates")
       .select("description, default_amount, receipt_days_after")
@@ -243,21 +284,6 @@ export default function EventosPage() {
         confirmed: true,
         status: "pendente",
         expected_receipt_date: adicionarDias(data, Number(r.receipt_days_after || 0)),
-      }));
-    }
-
-    const nome = template.name.trim().toLowerCase();
-    if (nome === "miami" || nome === "domingueira do miami") {
-      return [
-        { description: "Evento", expected_amount: 1300 },
-        { description: "Aluguel de som", expected_amount: 400 },
-      ].map((r) => ({
-        event_id: eventId,
-        ...r,
-        actual_amount: 0,
-        confirmed: true,
-        status: "pendente",
-        expected_receipt_date: adicionarDias(data, 1),
       }));
     }
 
@@ -318,7 +344,7 @@ export default function EventosPage() {
                 name: template.name,
                 event_date: data,
                 location: template.location || null,
-                expected_amount: Number(template.default_amount || 0),
+                expected_amount: ehMiami(template.name) ? MIAMI_TOTAL : Number(template.default_amount || 0),
                 actual_amount: null,
                 expected_receipt_date: adicionarDias(data, Number(template.receipt_days_after || 0)),
                 actual_receipt_date: null,
@@ -416,13 +442,22 @@ export default function EventosPage() {
             : "Recebido no fechamento",
         valor: Number(p.actual_amount || 0),
         data: p.actual_receipt_date,
-        excluivel: ehSinal(p.description) || ehPagamentoEvento(p.description),
+        excluivel: true,
       }))
       .sort((a, b) => String(a.data || "").localeCompare(String(b.data || "")));
 
-    const falta = Math.max(Math.round((valor - recebido) * 100) / 100, 0);
+    // Receita marcada como recebida (no Fechamento ou em "Encerrar com o que
+    // recebi"): o evento está fechado mesmo que tenha vindo menos que o cobrado.
+    // Evento fechado = semana fechada no Fechamento (ou receita dada como
+    // recebida). Fechado é fechado: o que não veio não fica como "falta".
+    const encerrado =
+      arquivado(evento) || (ativas.length > 0 && ativas.every((r) => r.status === "recebido"));
+    const diferenca = Math.round((valor - recebido) * 100) / 100;
+    const falta = encerrado ? 0 : Math.max(diferenca, 0);
+    // Fechado recebendo menos que o cobrado (ex.: Lapa pagou 800 de 1.000)
+    const menos = encerrado ? Math.max(diferenca, 0) : 0;
     // Recebido a mais que o cobrado (agrado do cliente, Miami/Lapa que pagou a mais)
-    const extra = Math.max(Math.round((recebido - valor) * 100) / 100, 0);
+    const extra = Math.max(-diferenca, 0);
 
     return {
       receitas: rec,
@@ -432,13 +467,40 @@ export default function EventosPage() {
       dataSinal,
       recebido,
       falta,
+      menos,
       extra,
+      encerrado,
       historico,
-      situacao: (valor > 0 && falta < 0.01 ? "quitado" : recebido > 0 ? "parcial" : "aberto") as
-        | "quitado"
-        | "parcial"
-        | "aberto",
+      situacao: (menos > 0.009
+        ? "encerrado"
+        : valor > 0 && falta < 0.01
+          ? "quitado"
+          : recebido > 0
+            ? "parcial"
+            : "aberto") as "quitado" | "encerrado" | "parcial" | "aberto",
     };
+  }
+
+  /**
+   * Data de recebimento antes do início do caixa (ex.: 07/07 digitado no
+   * lugar de 07/12) faria o valor sumir do Caixa sem aviso. Só vale para
+   * eventos do caixa atual; eventos antigos podem ter datas antigas.
+   */
+  function avisoDataRecebimento(data: string, dataEvento: string) {
+    if (!inicioCaixa || !data || (dataEvento && dataEvento < inicioCaixa)) return "";
+    if (data < inicioCaixa)
+      return `A data ${dataBR(data)} é antes do início do caixa (${dataBR(
+        inicioCaixa
+      )}) e o valor não entraria no Caixa. Confira o dia e o mês.`;
+    return "";
+  }
+
+  // Evento arquivado = a semana dele já foi fechada (ou é de antes do caixa
+  // conferido). Enquanto a semana não for fechada ele fica esperando a baixa.
+  function arquivado(e: { event_date: string }) {
+    const ini = dataISO(inicioDaSemana(new Date(`${e.event_date}T12:00:00`)));
+    if (semanasFechadas.has(ini) || semanasFechadas.has(diaAnteriorISO(ini))) return true;
+    return !!inicioCaixa && e.event_date < inicioCaixa;
   }
 
   // Data em que o saldo do caixa foi conferido: o que foi recebido antes
@@ -454,12 +516,18 @@ export default function EventosPage() {
   // Eventos já realizados que ainda têm valor a receber (ex.: cliente pagando por mês)
   const emAberto = useMemo(() => {
     const lista = eventos
-      .filter((e) => e.status === "realizado" || (e.status !== "nao_realizado" && e.event_date < hojeISO()))
+      .filter((e) => e.status !== "nao_realizado" && arquivado(e))
       .filter((e) => !inicioCaixa || e.event_date >= inicioCaixa)
       .map((e) => resumoFinanceiro(e));
     const comFalta = lista.filter((f) => f.falta > 0);
     return { qtd: comFalta.length, total: comFalta.reduce((s, f) => s + f.falta, 0) };
-  }, [eventos, receitas, parcelas, inicioCaixa]);
+  }, [eventos, receitas, parcelas, inicioCaixa, semanasFechadas]);
+
+  // Eventos que já passaram e esperam o fechamento da semana
+  const aguardandoFechamento = useMemo(
+    () => eventos.filter((e) => e.event_date < hojeISO() && !arquivado(e)),
+    [eventos, inicioCaixa, semanasFechadas]
+  );
 
   // Eventos de antes do caixa conferido que ainda aparecem em aberto,
   // e recebimentos deles lançados com data nova (entraram no caixa sem dever).
@@ -570,9 +638,14 @@ export default function EventosPage() {
   const eventosDoAno = useMemo(() => {
     const termo = busca.trim().toLowerCase();
 
+    const chave = (e: Evento) => `${e.event_date}T${e.event_time || "00:00"}`;
     return eventos
-      .filter((e) => Number(e.event_date.slice(0, 4)) === ano)
-      .filter((e) => (verRealizados ? jaPassou(e) : !jaPassou(e)))
+      .filter((e) =>
+        modo === "semana"
+          ? e.event_date >= semanaIni && e.event_date <= semanaFim
+          : Number(e.event_date.slice(0, 4)) === ano &&
+            (modo === "arquivados" ? arquivado(e) : !arquivado(e))
+      )
       .filter((e) => {
         if (!termo) return true;
         const obs = lerObservacoes(e.notes);
@@ -581,13 +654,14 @@ export default function EventosPage() {
           .toLowerCase()
           .includes(termo);
       })
+      // Arquivados: o mais recente no topo; os demais em ordem de data
       .sort((a, b) =>
-        `${a.event_date}T${a.event_time || "00:00"}`.localeCompare(`${b.event_date}T${b.event_time || "00:00"}`)
+        modo === "arquivados" ? chave(b).localeCompare(chave(a)) : chave(a).localeCompare(chave(b))
       );
-  }, [eventos, ano, busca, verRealizados]);
+  }, [eventos, ano, busca, modo, semanaIni, semanaFim, semanasFechadas, inicioCaixa]);
 
   const qtdRealizados = eventos.filter(
-    (e) => Number(e.event_date.slice(0, 4)) === ano && jaPassou(e)
+    (e) => Number(e.event_date.slice(0, 4)) === ano && arquivado(e)
   ).length;
 
   // ---------------------------------------------------------
@@ -623,6 +697,7 @@ export default function EventosPage() {
       novoValor: "",
       novaData: hojeISO(),
     });
+    setEditandoRec(null);
     setErro("");
     setMensagem("");
     setFormAberto(true);
@@ -641,12 +716,17 @@ export default function EventosPage() {
     }));
   }
 
-  // Eventos com mais de uma receita (ex.: Miami = Evento + Aluguel de som)
-  // têm o valor definido pelas receitas, não pelo campo.
-  const valorBloqueado = useMemo(() => {
-    if (!editando) return false;
-    return receitas.filter((r) => r.event_id === editando.id).length > 1;
+  // Eventos com mais de uma receita (ex.: Miami = Evento + Aluguel de som):
+  // na tela há um campo só (o total). As outras partes (aluguel de som)
+  // ficam com o valor delas e o cachê ("Evento") fica com o resto.
+  const receitasForm = useMemo(() => {
+    if (!editando) return [] as Receita[];
+    return receitas.filter((r) => r.event_id === editando.id && r.status !== "cancelado");
   }, [editando, receitas]);
+  const valorBloqueado = receitasForm.length > 1;
+  const principalForm = receitasForm.find((r) => r.description === "Evento") || receitasForm[0] || null;
+  const outrasForm = receitasForm.filter((r) => r.id !== principalForm?.id);
+  const valorOutrasForm = outrasForm.reduce((s, r) => s + Number(r.expected_amount || 0), 0);
 
   async function sincronizarGoogle(eventId: string) {
     try {
@@ -668,12 +748,17 @@ export default function EventosPage() {
     setErro("");
     setMensagem("");
 
-    const valor = numero(form.valor);
+    const valor = Math.round(numero(form.valor) * 100) / 100;
 
     if (!form.nome.trim()) return setErro("Informe o nome do evento.");
     if (!form.data) return setErro("Informe a data do evento.");
-    if (!valorBloqueado && (!Number.isFinite(valor) || valor <= 0))
-      return setErro("Informe o valor cobrado.");
+    if (!Number.isFinite(valor) || valor <= 0) return setErro("Informe o valor cobrado.");
+    if (valorBloqueado && valor < valorOutrasForm)
+      return setErro(
+        `O valor cobrado não pode ser menor que ${moeda(valorOutrasForm)} (${outrasForm
+          .map((r) => r.description.toLowerCase())
+          .join(", ")}).`
+      );
 
     // Valor digitado em "Recebimentos" e não adicionado: entra junto
     const digitado = Math.round(numero(form.novoValor) * 100) / 100;
@@ -682,6 +767,7 @@ export default function EventosPage() {
       ...(Number.isFinite(digitado) && digitado > 0 ? [{ valor: digitado, data: form.novaData }] : []),
     ];
     if (aLancar.some((x) => !x.data)) return setErro("Informe a data em que recebeu.");
+    for (const x of aLancar) { const msg = avisoDataRecebimento(x.data, form.data); if (msg) return setErro(msg); }
 
     if (form.termino && !form.horario) return setErro("Informe o horário de início.");
 
@@ -791,16 +877,30 @@ export default function EventosPage() {
           expected_receipt_date: form.dataRestante || null,
           notes: notas,
         };
-        if (!valorBloqueado) atualizacao.expected_amount = valor;
+        atualizacao.expected_amount = valor;
 
         const { error } = await supabase.from("events").update(atualizacao).eq("id", eventId);
         if (error) throw error;
 
+        // Miami: o aluguel de som fica igual e o cachê fica com o resto do total
+        if (valorBloqueado && principalForm) {
+          const v = Math.round((valor - valorOutrasForm) * 100) / 100;
+          if (Math.abs(v - Number(principalForm.expected_amount || 0)) > 0.009) {
+            const { error: eR } = await supabase
+              .from("event_revenues")
+              .update({ expected_amount: v })
+              .eq("id", principalForm.id);
+            if (eR) throw eR;
+            await recalcularReceita(principalForm.id);
+          }
+        }
+
+        const ativasFin = fin.receitas.filter((r) => r.status !== "cancelado");
         const principal =
-          fin.receitas.find((r) => r.description === "Evento") || fin.receitas[0] || null;
+          ativasFin.find((r) => r.description === "Evento") || ativasFin[0] || fin.receitas[0] || null;
 
         if (principal) {
-          if (!valorBloqueado && fin.receitas.length === 1) {
+          if (!valorBloqueado && ativasFin.length <= 1) {
             const { error: e1 } = await supabase
               .from("event_revenues")
               .update({ expected_amount: valor, expected_receipt_date: form.dataRestante || null })
@@ -850,7 +950,12 @@ export default function EventosPage() {
    * Atualiza a receita com o que realmente foi recebido: total, status
    * (pendente / parcial / recebido) e a parcela pendente do restante.
    */
-  async function recalcularReceita(receitaId: string, ignorarLegado = false) {
+  async function recalcularReceita(
+    receitaId: string,
+    ignorarLegado = false,
+    // "encerrar" = dar como recebida com o que veio; "reabrir" = voltar a cobrar o que falta
+    acao?: "encerrar" | "reabrir"
+  ) {
     const { data: rec, error: e1 } = await supabase
       .from("event_revenues")
       .select("id,expected_amount,actual_amount,status")
@@ -871,6 +976,7 @@ export default function EventosPage() {
     // Receita antiga marcada como recebida sem parcelas gravadas: não mexe
     const legado =
       !ignorarLegado &&
+      !acao &&
       rec.status === "recebido" &&
       !recebidas.some((p) => !ehSinal(p.description)) &&
       Number(rec.actual_amount || 0) > soma + 0.009;
@@ -878,11 +984,15 @@ export default function EventosPage() {
 
     const previsto = Number(rec.expected_amount || 0);
     const falta = Math.max(Math.round((previsto - soma) * 100) / 100, 0);
+    // Já estava fechada (no Fechamento ou em "Encerrar com o que recebi"):
+    // editar um valor não reabre a cobrança; só o botão "Reabrir".
+    const fechada =
+      acao === "encerrar" || (acao !== "reabrir" && rec.status === "recebido" && soma > 0.009);
 
     // Parcela pendente do restante acompanha o que falta
     const pendentes = lista.filter((p) => p.status !== "recebido" && !isSignal(p.description));
     if (pendentes.length > 0) {
-      if (falta < 0.01) {
+      if (falta < 0.01 || fechada) {
         const { error } = await supabase
           .from("event_revenue_receipts")
           .delete()
@@ -897,7 +1007,7 @@ export default function EventosPage() {
       }
     }
 
-    const quitado = previsto > 0 && falta < 0.01;
+    const quitado = (previsto > 0 && falta < 0.01) || fechada;
     const ultimaData =
       recebidas.map((p) => p.actual_receipt_date).filter(Boolean).sort().at(-1) || null;
 
@@ -917,6 +1027,31 @@ export default function EventosPage() {
    * Distribui entre as receitas (ex.: evento + aluguel de som), começando
    * pela principal, e atualiza o que falta.
    */
+  /** Cria a receita "Evento" de um evento que ficou sem nenhuma. */
+  async function criarReceitaPrincipal(eventId: string) {
+    const { data: ev, error: eEv } = await supabase
+      .from("events")
+      .select("event_date,expected_amount,expected_receipt_date")
+      .eq("id", eventId)
+      .single();
+    if (eEv || !ev) throw eEv || new Error("Evento não encontrado.");
+    const { data: criada, error } = await supabase
+      .from("event_revenues")
+      .insert({
+        event_id: eventId,
+        description: "Evento",
+        expected_amount: Number(ev.expected_amount || 0),
+        actual_amount: 0,
+        confirmed: true,
+        status: "pendente",
+        expected_receipt_date: ev.expected_receipt_date || ev.event_date,
+      })
+      .select("id,description,expected_amount,status")
+      .single();
+    if (error || !criada) throw error || new Error("Receita não criada.");
+    return criada as any;
+  }
+
   async function lancarPagamento(
     eventId: string,
     valor: number,
@@ -931,8 +1066,12 @@ export default function EventosPage() {
     if (e1) throw e1;
 
     const ativas = ((recs || []) as any[]).filter((r) => r.status !== "cancelado");
-    const principal = ativas.find((r) => r.description === "Evento") || ativas[0];
-    if (!principal) throw new Error("Este evento não tem receita cadastrada.");
+    let principal = ativas.find((r) => r.description === "Evento") || ativas[0];
+    // Evento sem receita (ex.: alguns Lapa antigos): cria com o valor cobrado
+    if (!principal) {
+      principal = await criarReceitaPrincipal(eventId);
+      ativas.push(principal);
+    }
 
     const { data: pars, error: e2 } = await supabase
       .from("event_revenue_receipts")
@@ -989,14 +1128,9 @@ export default function EventosPage() {
 
     if (!Number.isFinite(valor) || valor <= 0) return setErro("Digite o valor que recebeu.");
     if (!data) return setErro("Informe a data em que recebeu.");
-    const aMais = Math.round((valor - faltaForm) * 100) / 100;
-    if (
-      aMais > 0.009 &&
-      !window.confirm(
-        `Você está lançando ${moeda(aMais)} a mais que o valor cobrado (agrado / pagou a mais).\n\nConfirmar?`
-      )
-    )
-      return;
+    { const msg = avisoDataRecebimento(data, editando?.event_date || form.data); if (msg) return setErro(msg); }
+    // Valor a mais (agrado / pagou a mais) é normal: o aviso já aparece abaixo do campo
+    const aMais = Math.round((valor - restanteForm) * 100) / 100;
 
     // Evento novo: guarda e grava ao cadastrar
     if (!editando) {
@@ -1009,10 +1143,10 @@ export default function EventosPage() {
     try {
       await lancarPagamento(editando.id, valor, data);
       const google = await sincronizarGoogle(editando.id);
-      const falta = Math.max(faltaForm - valor, 0);
+      const falta = Math.max(restanteForm - valor, 0);
       setMensagem(
         `${moeda(valor)} recebido em ${dataBR(data)} e lançado no Caixa${
-          falta < 0.01 ? ". Evento quitado" : `. Falta ${moeda(falta)}`
+          falta < 0.01 ? ". Evento quitado" : encerradoForm ? "" : `. Falta ${moeda(falta)}`
         }${aMais > 0.009 ? ` (${moeda(aMais)} a mais)` : ""}${google}.`
       );
       setForm((f) => ({ ...f, novoValor: "" }));
@@ -1043,6 +1177,45 @@ export default function EventosPage() {
     } catch (e: any) {
       console.error(e);
       setErro(e?.message || "Não foi possível apagar o recebimento.");
+    }
+  }
+
+  /** Corrige valor e/ou data de um recebimento já lançado (o Caixa acompanha). */
+  async function salvarEdicaoRecebimento() {
+    if (!editando || !editandoRec) return;
+    const valor = Math.round(numero(editandoRec.valor) * 100) / 100;
+    if (!Number.isFinite(valor) || valor <= 0) return setErro("Digite o valor recebido.");
+    if (!editandoRec.data) return setErro("Informe a data em que recebeu.");
+    { const msg = avisoDataRecebimento(editandoRec.data, editando.event_date); if (msg) return setErro(msg); }
+
+    const parcela = parcelas.find((p) => p.id === editandoRec.id);
+    if (!parcela) return;
+    setErro("");
+    setMensagem("");
+    setSalvandoPgto(true);
+    try {
+      const { error } = await supabase
+        .from("event_revenue_receipts")
+        .update({
+          actual_amount: valor,
+          expected_amount: valor,
+          actual_receipt_date: editandoRec.data,
+          expected_receipt_date: editandoRec.data,
+        })
+        .eq("id", parcela.id);
+      if (error) throw error;
+      await recalcularReceita(parcela.event_revenue_id, true);
+      const google = await sincronizarGoogle(editando.id);
+      setMensagem(
+        `Recebimento corrigido para ${moeda(valor)} em ${dataBR(editandoRec.data)}. O Caixa foi atualizado${google}.`
+      );
+      setEditandoRec(null);
+      await carregarEventos();
+    } catch (e: any) {
+      console.error(e);
+      setErro(e?.message || "Não foi possível corrigir o recebimento.");
+    } finally {
+      setSalvandoPgto(false);
     }
   }
 
@@ -1094,12 +1267,18 @@ export default function EventosPage() {
   const valorForm = Number.isFinite(valorNum) ? valorNum : 0;
   const recebidoForm = historicoForm.reduce((s, h) => s + h.valor, 0) +
     (finEditando ? finEditando.recebido - finEditando.historico.reduce((s, h) => s + h.valor, 0) : 0);
-  const faltaForm = Math.max(Math.round((valorForm - recebidoForm) * 100) / 100, 0);
-  const quitadoForm = valorForm > 0 && faltaForm < 0.01;
-  const extraForm = Math.max(Math.round((recebidoForm - valorForm) * 100) / 100, 0);
+  // Fechado recebendo menos (no Fechamento ou em "Encerrar com o que recebi")
+  const encerradoForm = !!finEditando?.encerrado;
+  const diferencaForm = Math.round((valorForm - recebidoForm) * 100) / 100;
+  const faltaForm = encerradoForm ? 0 : Math.max(diferencaForm, 0);
+  const menosForm = encerradoForm ? Math.max(diferencaForm, 0) : 0;
+  const quitadoForm = (valorForm > 0 && faltaForm < 0.01) || encerradoForm;
+  // O que ainda separa o recebido do cobrado (inclui o "a menos" de quem foi encerrado)
+  const restanteForm = Math.max(diferencaForm, 0);
+  const extraForm = Math.max(-diferencaForm, 0);
   const digitadoNum = numero(form.novoValor);
   const digitadoAMais =
-    Number.isFinite(digitadoNum) && digitadoNum > faltaForm + 0.009 ? digitadoNum - faltaForm : 0;
+    Number.isFinite(digitadoNum) && digitadoNum > restanteForm + 0.009 ? digitadoNum - restanteForm : 0;
 
   const campo =
     "w-full rounded-lg border border-slate-400 bg-white px-3 py-2.5 text-base text-slate-900 outline-none focus:border-slate-800 disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400";
@@ -1271,17 +1450,10 @@ export default function EventosPage() {
                     <input
                       inputMode="decimal"
                       value={form.valor}
-                      disabled={valorBloqueado}
                       onChange={(e) => setForm({ ...form, valor: e.target.value })}
                       placeholder="Ex.: 2.500,00"
                       className={campo}
                     />
-                    {valorBloqueado && (
-                      <p className="mt-1 text-xs text-slate-600">
-                        Este evento tem mais de uma receita (ex.: evento + aluguel de som); o valor vem
-                        delas.
-                      </p>
-                    )}
                   </div>
 
                   <div className="sm:col-span-2">
@@ -1308,9 +1480,19 @@ export default function EventosPage() {
                         <div className="text-sm font-bold text-green-700">{moeda(recebidoForm)}</div>
                       </div>
                       <div className="rounded-lg bg-white p-2">
-                        <div className="text-slate-600">{extraForm > 0 ? "A mais" : "Falta"}</div>
-                        <div className={`text-sm font-bold ${quitadoForm ? "text-green-700" : "text-blue-700"}`}>
-                          {extraForm > 0 ? `+${moeda(extraForm)}` : moeda(faltaForm)}
+                        <div className="text-slate-600">
+                          {extraForm > 0 ? "A mais" : menosForm > 0 ? "A menos" : "Falta"}
+                        </div>
+                        <div
+                          className={`text-sm font-bold ${
+                            menosForm > 0 ? "text-orange-700" : quitadoForm ? "text-green-700" : "text-blue-700"
+                          }`}
+                        >
+                          {extraForm > 0
+                            ? `+${moeda(extraForm)}`
+                            : menosForm > 0
+                              ? `−${moeda(menosForm)}`
+                              : moeda(faltaForm)}
                         </div>
                       </div>
                     </div>
@@ -1329,7 +1511,48 @@ export default function EventosPage() {
 
                   {historicoForm.length > 0 ? (
                     <ul className="mb-3 divide-y divide-slate-100 rounded-lg border border-slate-200 text-sm">
-                      {historicoForm.map((h) => (
+                      {historicoForm.map((h) =>
+                        editandoRec?.id === h.id ? (
+                          <li key={h.id} className="bg-amber-50 px-3 py-2">
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="mb-1 block text-xs font-semibold text-slate-800">Valor</label>
+                                <input
+                                  inputMode="decimal"
+                                  value={editandoRec.valor}
+                                  onChange={(e) => setEditandoRec({ ...editandoRec, valor: e.target.value })}
+                                  className={campo}
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-1 block text-xs font-semibold text-slate-800">Data</label>
+                                <input
+                                  type="date"
+                                  value={editandoRec.data}
+                                  onChange={(e) => setEditandoRec({ ...editandoRec, data: e.target.value })}
+                                  className={campo}
+                                />
+                              </div>
+                            </div>
+                            <div className="mt-2 flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditandoRec(null)}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700"
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={salvarEdicaoRecebimento}
+                                disabled={salvandoPgto}
+                                className="rounded-lg bg-green-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                              >
+                                {salvandoPgto ? "Salvando..." : "Salvar correção"}
+                              </button>
+                            </div>
+                          </li>
+                        ) : (
                         <li key={h.id} className="flex items-center justify-between gap-2 px-3 py-2">
                           <span className="min-w-0">
                             <span className="font-semibold">{dataBR(h.data)}</span>
@@ -1339,6 +1562,22 @@ export default function EventosPage() {
                           </span>
                           <span className="flex shrink-0 items-center gap-2">
                             <b className="text-green-700">{moeda(h.valor)}</b>
+                            {editando && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditandoRec({
+                                    id: h.id,
+                                    valor: h.valor.toFixed(2).replace(".", ","),
+                                    data: String(h.data || "").slice(0, 10),
+                                  })
+                                }
+                                title="Corrigir valor ou data"
+                                className="rounded px-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50"
+                              >
+                                Editar
+                              </button>
+                            )}
                             {h.excluivel && (
                               <button
                                 type="button"
@@ -1355,25 +1594,33 @@ export default function EventosPage() {
                             )}
                           </span>
                         </li>
-                      ))}
+                        )
+                      )}
                     </ul>
                   ) : (
                     <p className="mb-3 text-xs text-slate-500">Nenhum valor recebido ainda.</p>
                   )}
 
-                  {quitadoForm && (
+                  {quitadoForm && menosForm > 0 ? (
+                    <div className="rounded-lg bg-orange-100 p-2 text-center text-sm font-bold text-orange-900">
+                      ✓ Evento fechado
+                      <span className="font-normal"> · recebeu {moeda(menosForm)} a menos que o cobrado</span>
+                    </div>
+                  ) : quitadoForm ? (
                     <p className="rounded-lg bg-green-600 p-2 text-center text-sm font-bold text-white">
                       ✓ Evento quitado
                       {extraForm > 0 && <span className="font-normal"> · recebeu {moeda(extraForm)} a mais</span>}
                     </p>
-                  )}
+                  ) : null}
                   {quitadoForm && !mostrarExtra && (
                     <button
                       type="button"
                       onClick={() => setMostrarExtra(true)}
                       className="mt-2 text-xs font-bold text-green-800 underline"
                     >
-                      + Recebi um valor a mais (agrado / pagou a mais)
+                      {menosForm > 0
+                        ? "+ Lançar outro valor recebido"
+                        : "+ Recebi um valor a mais (agrado / pagou a mais)"}
                     </button>
                   )}
                   {(!quitadoForm || mostrarExtra) && (
@@ -1501,36 +1748,96 @@ export default function EventosPage() {
           </section>
         )}
 
+        {/* VISUALIZAÇÃO: semana / próximos / arquivados */}
+        <div className="mb-2 grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+          {(
+            [
+              ["semana", "Semana"],
+              ["proximos", "Todos os próximos"],
+              ["arquivados", `Arquivados (${qtdRealizados})`],
+            ] as const
+          ).map(([m, texto]) => (
+            <button
+              key={m}
+              onClick={() => setModo(m)}
+              className={`rounded-lg px-2 py-2 text-xs font-bold ${
+                modo === m ? "bg-slate-900 text-white" : "text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              {texto}
+            </button>
+          ))}
+        </div>
+
         {/* FILTROS */}
-        <section className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
-          <select
-            value={ano}
-            onChange={(e) => setAno(Number(e.target.value))}
-            className="rounded-lg border border-slate-300 px-2 py-2 text-sm font-semibold"
-          >
-            {anos.map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
-            ))}
-          </select>
+        {modo === "semana" ? (
+          <section className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
+            <button
+              onClick={() => setSemana((s) => moverSemana(s, -1))}
+              title="Semana anterior"
+              className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
+            >
+              ←<span className="hidden sm:inline"> Semana anterior</span>
+            </button>
+            <div className="text-center">
+              <p className="text-[11px] font-semibold leading-tight text-slate-500">Semana</p>
+              <p className="text-base font-bold sm:text-lg">
+                {dataBR(semanaIni)} até {dataBR(semanaFim)}
+              </p>
+              <p className="text-[11px] leading-tight text-slate-500">
+                {semanasFechadas.has(semanaIni) || semanasFechadas.has(diaAnteriorISO(semanaIni))
+                  ? "Semana fechada"
+                  : "Semana ainda não fechada"}
+              </p>
+              {semanaIni !== dataISO(inicioDaSemana(new Date())) && (
+                <button onClick={() => setSemana(semanaAtual())} className="text-xs font-semibold text-blue-600">
+                  Ir para a semana atual
+                </button>
+              )}
+            </div>
+            <button
+              onClick={() => setSemana((s) => moverSemana(s, 1))}
+              title="Próxima semana"
+              className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
+            >
+              <span className="hidden sm:inline">Próxima semana </span>→
+            </button>
+          </section>
+        ) : (
+          <section className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
+            <select
+              value={ano}
+              onChange={(e) => setAno(Number(e.target.value))}
+              className="rounded-lg border border-slate-300 px-2 py-2 text-sm font-semibold"
+            >
+              {anos.map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
 
-          <input
-            value={busca}
-            onChange={(e) => setBusca(e.target.value)}
-            placeholder="Buscar evento, local ou responsável"
-            className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
+            <input
+              value={busca}
+              onChange={(e) => setBusca(e.target.value)}
+              placeholder="Buscar evento, local ou responsável"
+              className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </section>
+        )}
 
+        {aguardandoFechamento.some((e) => e.event_date < semanaIni) && modo === "semana" && (
           <button
-            onClick={() => setVerRealizados((v) => !v)}
-            className={`w-full rounded-lg px-3 py-2 text-xs font-bold sm:w-auto ${
-              verRealizados ? "bg-green-600 text-white" : "bg-slate-100 text-slate-700"
-            }`}
+            onClick={() => setModo("proximos")}
+            className="mb-3 flex w-full items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-left text-xs text-amber-900"
           >
-            {verRealizados ? "← Ver próximos eventos" : `Ver realizados (${qtdRealizados})`}
+            <span>
+              <b>{aguardandoFechamento.filter((e) => e.event_date < semanaIni).length}</b> evento(s) de semanas
+              anteriores aguardando o fechamento.
+            </span>
+            <span className="shrink-0 font-bold underline">Ver</span>
           </button>
-        </section>
+        )}
 
         {templates.length > 0 && !verRealizados && (
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-900">
@@ -1591,7 +1898,7 @@ export default function EventosPage() {
 
         {emAberto.qtd > 0 && !verRealizados && (
           <button
-            onClick={() => setVerRealizados(true)}
+            onClick={() => setModo("arquivados")}
             className="mb-3 flex w-full items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-left text-xs text-amber-900"
           >
             <span>
@@ -1605,7 +1912,11 @@ export default function EventosPage() {
         {/* LISTA */}
         {eventosDoAno.length === 0 ? (
           <div className="rounded-xl bg-white p-8 text-center text-sm text-slate-500 shadow-sm">
-            Nenhum evento {verRealizados ? "realizado" : "agendado"} em {ano}.
+            {!carregado
+              ? "Carregando eventos..."
+              : modo === "semana"
+              ? `Nenhum evento nesta semana (${dataBR(semanaIni)} a ${dataBR(semanaFim)}).`
+              : `Nenhum evento ${verRealizados ? "arquivado" : "a fechar"} em ${ano}.`}
           </div>
         ) : (
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:divide-y lg:divide-slate-100">
@@ -1623,9 +1934,17 @@ export default function EventosPage() {
             {eventosDoAno.map((evento) => {
               const fin = resumoFinanceiro(evento);
               const obs = lerObservacoes(evento.notes);
-              // Data já passou e ficou "agendado": mostra como realizado
-              const statusTela =
-                evento.status === "agendado" && jaPassou(evento) ? "realizado" : evento.status;
+              // Já passou e a semana não foi fechada: aguardando o fechamento.
+              // Semana fechada e ficou "agendado": mostra como realizado.
+              const statusTela = !arquivado(evento)
+                ? evento.event_date < hojeISO() && evento.status !== "nao_realizado"
+                  ? "aguardando"
+                  : evento.status === "nao_realizado"
+                    ? "nao_realizado"
+                    : "agendado"
+                : evento.status === "agendado"
+                  ? "realizado"
+                  : evento.status;
               const st = STATUS[statusTela] || { rotulo: evento.status, classe: "bg-slate-100 text-slate-700" };
               const [a, m, d] = evento.event_date.split("-").map(Number);
               const dt = new Date(a, m - 1, d);
@@ -1707,7 +2026,7 @@ export default function EventosPage() {
 
                     <div className="text-right">
                       <div className={`text-sm font-bold ${fin.falta > 0 ? "text-blue-700" : "text-green-700"}`}>
-                        {fin.falta > 0 ? moeda(fin.falta) : fin.extra > 0 ? `+${moeda(fin.extra)} a mais` : "Nada"}
+                        {fin.falta > 0 ? moeda(fin.falta) : fin.extra > 0 ? `+${moeda(fin.extra)} a mais` : fin.menos > 0 ? `−${moeda(fin.menos)} a menos` : "Nada"}
                       </div>
                       {fin.falta > 0 && evento.expected_receipt_date && (
                         <div className="text-[11px] text-slate-500">{dataBR(evento.expected_receipt_date)}</div>
@@ -1755,7 +2074,7 @@ export default function EventosPage() {
                         <div className="rounded-md bg-blue-50 px-2 py-1">
                           <div className="text-slate-500">Falta</div>
                           <div className={`font-bold ${fin.falta > 0 ? "text-blue-700" : "text-green-700"}`}>
-                            {fin.falta > 0 ? moeda(fin.falta) : fin.extra > 0 ? `+${moeda(fin.extra)}` : "Nada"}
+                            {fin.falta > 0 ? moeda(fin.falta) : fin.extra > 0 ? `+${moeda(fin.extra)}` : fin.menos > 0 ? `−${moeda(fin.menos)}` : "Nada"}
                           </div>
                           {fin.falta > 0 && evento.expected_receipt_date && (
                             <div className="text-[10px] text-slate-500">{dataBR(evento.expected_receipt_date)}</div>

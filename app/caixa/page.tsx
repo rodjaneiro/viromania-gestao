@@ -8,6 +8,7 @@ import {
   registrarAjusteSaldo,
   type Movimento,
 } from "@/lib/caixa";
+import { semanaAtual, moverSemana, inicioDaSemana, fimDaSemana, dataISO } from "@/lib/semana";
 
 type AnyRow = Record<string, any>;
 
@@ -53,6 +54,7 @@ export default function CaixaPage() {
   const [showForm, setShowForm] = useState(false);
   const [buscaExtrato, setBuscaExtrato] = useState("");
   const [verTudoExtrato, setVerTudoExtrato] = useState(false);
+  const [verTodosRecebimentos, setVerTodosRecebimentos] = useState(false);
 
   // Ajuste de saldo (fica registrado no histórico)
   const [showAjuste, setShowAjuste] = useState(false);
@@ -66,11 +68,14 @@ export default function CaixaPage() {
     notes: "",
   });
 
+  // Semana do resumo: abre na semana de hoje (terça a segunda)
+  const [semana, setSemana] = useState(() => semanaAtual());
+
   async function runTest() {
     try {
       setLoading(true);
       setError("");
-      setData(await calcularCaixa());
+      setData(await calcularCaixa(undefined, { semana }));
     } catch (e: any) {
       console.error(e);
       setError(e?.message || "Erro ao calcular o caixa.");
@@ -211,13 +216,19 @@ export default function CaixaPage() {
   // =========================================================
   useEffect(() => {
     runTest();
-  }, []);
+  }, [semana]);
 
   // =========================================================
   // EXTRATO: mostra só os mais recentes; busca ou "Ver tudo" mostram o resto
   // =========================================================
+  // Só o que entrou/saiu na semana escolhida, mais recente no topo
+  const ini = data?.semana?.inicio || "";
+  const fim = data?.semana?.fim || "";
+  const extratoSemana: Movimento[] = ((data?.extrato || []) as Movimento[])
+    .filter((m) => m.data >= ini && m.data <= fim)
+    .sort((a, b) => b.data.localeCompare(a.data));
   const termoExtrato = buscaExtrato.trim().toLowerCase();
-  const extratoFiltrado: Movimento[] = ((data?.extrato || []) as Movimento[]).filter(
+  const extratoFiltrado: Movimento[] = extratoSemana.filter(
     (m) =>
       !termoExtrato ||
       [dataBR(m.data), m.tipo, m.descricao, m.observacao, brl(m.valor)]
@@ -227,6 +238,14 @@ export default function CaixaPage() {
   );
   const extratoVisivel =
     verTudoExtrato || termoExtrato ? extratoFiltrado : extratoFiltrado.slice(0, EXTRATO_INICIAL);
+
+  // Recebimentos de eventos que entraram nesta semana (sinal, pagamento ou fechamento)
+  const recebimentosSemana = extratoSemana.filter(
+    (m) => m.categoria === "evento_fechamento" || m.categoria === "evento_antes"
+  );
+  const recebimentosVisiveis = verTodosRecebimentos
+    ? recebimentosSemana
+    : recebimentosSemana.slice(0, EXTRATO_INICIAL);
 
   // =========================================================
   // INTERFACE
@@ -584,6 +603,37 @@ export default function CaixaPage() {
           </section>
         )}
 
+        {/* SEMANA DO RESUMO */}
+        <section className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
+          <button
+            onClick={() => setSemana((s) => moverSemana(s, -1))}
+            title="Semana anterior"
+            className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
+          >
+            ←<span className="hidden sm:inline"> Semana anterior</span>
+          </button>
+          <div className="text-center">
+            <p className="text-[11px] font-semibold leading-tight text-slate-500">Semana</p>
+            <p className="text-base font-bold sm:text-lg">
+              {dataBR(dataISO(inicioDaSemana(new Date(`${semana}T12:00:00`))))} até{" "}
+              {dataBR(dataISO(fimDaSemana(new Date(`${semana}T12:00:00`))))}
+            </p>
+            {dataISO(inicioDaSemana(new Date(`${semana}T12:00:00`))) !==
+              dataISO(inicioDaSemana(new Date())) && (
+              <button onClick={() => setSemana(semanaAtual())} className="text-xs font-semibold text-blue-600">
+                Ir para a semana atual
+              </button>
+            )}
+          </div>
+          <button
+            onClick={() => setSemana((s) => moverSemana(s, 1))}
+            title="Próxima semana"
+            className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
+          >
+            <span className="hidden sm:inline">Próxima semana </span>→
+          </button>
+        </section>
+
         {/* LOADING */}
         {loading && (
           <div className="rounded-lg bg-white p-6 shadow">
@@ -599,35 +649,52 @@ export default function CaixaPage() {
                 <div>
                   <h2 className="text-base font-bold sm:text-lg">Resumo do Caixa</h2>
                   <p className="text-sm text-slate-500">
-                    {data.semana.inicio
-                      ? `Última semana fechada: ${dataBR(data.semana.inicio)} a ${dataBR(data.semana.fim)}`
-                      : "Nenhum fechamento salvo ainda"}
+                    {`Semana ${dataBR(data.semana.inicio)} a ${dataBR(data.semana.fim)} · ${
+                      data.semana.fechada ? "fechada" : "ainda não fechada"
+                    }`}
                   </p>
                 </div>
-                <div className="rounded-xl border border-slate-300 bg-slate-900 px-4 py-2 text-right text-white">
-                  <div className="text-[11px] font-semibold uppercase text-slate-300">Saldo atual do caixa</div>
-                  <div className="text-xl font-extrabold sm:text-2xl">{brl(data.currentBalance)}</div>
+                <div className="flex flex-wrap gap-2">
+                  <div className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-right">
+                    <div className="text-[11px] font-semibold uppercase text-slate-500">
+                      Caixa nesta semana
+                    </div>
+                    <div className="text-xl font-extrabold text-slate-900 sm:text-2xl">
+                      {brl(data.semana.saldoFim)}
+                    </div>
+                    <div className="text-[11px] text-slate-500">no fim do dia {dataBR(data.semana.fim)}</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-300 bg-slate-900 px-4 py-2 text-right text-white">
+                    <div className="text-[11px] font-semibold uppercase text-slate-300">Saldo atual do caixa</div>
+                    <div className="text-xl font-extrabold sm:text-2xl">{brl(data.currentBalance)}</div>
+                    <div className="text-[11px] text-slate-400">hoje</div>
+                  </div>
                 </div>
               </div>
 
               <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
+                <div className="col-span-2 rounded-lg bg-green-50 p-2.5 text-xs sm:text-sm md:col-span-1">
+                  <b>Valor recebido dessa semana</b>
+                  <div className="text-sm font-semibold text-green-700 sm:text-base">
+                    {data.semana.fechada ? `+${brl(data.semana.caixaGrupo)}` : "—"}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {data.semana.fechada
+                      ? "o que ficou no caixa depois de pagar músicos e sócios (2/4)"
+                      : "aparece quando a semana for fechada"}
+                  </div>
+                </div>
                 {(
                   [
-                    ["Eventos recebidos no fechamento", data.semana.eventos, "entrada", ""],
-                    ["Sinais e pagamentos antecipados", data.semana.sinais, "entrada", "recebidos na semana"],
-                    ["Entradas manuais", data.semana.manuaisEntrada, "entrada", ""],
-                    ["Saídas manuais", data.semana.manuaisSaida, "saida", ""],
-                    ["Músicos pagos", data.semana.musicos, "saida", ""],
                     [
-                      "Rodrigo",
-                      data.semana.rodrigo + data.semana.rodrigoAulaCanto,
-                      "saida",
-                      data.semana.rodrigoAulaCanto
-                        ? `inclui aula de canto ${brl(data.semana.rodrigoAulaCanto)}`
-                        : "",
+                      "Sinais e pagamentos antecipados",
+                      data.semana.sinais,
+                      "entrada",
+                      "recebidos de eventos nesta semana",
                     ],
-                    ["Marlon", data.semana.marlon, "saida", ""],
-                    ["Despesas pagas", data.semana.despesas, "saida", ""],
+                    ["Entradas manuais", data.semana.manuaisEntrada, "entrada", "lançadas em nova movimentação"],
+                    ["Saídas manuais", data.semana.manuaisSaida, "saida", "lançadas em nova movimentação"],
+                    ["Músicos pagos", data.semana.musicos, "saida", ""],
                   ] as [string, number, "entrada" | "saida", string][]
                 ).map(([rotulo, valor, tipo, nota]) => (
                   <div
@@ -647,75 +714,107 @@ export default function CaixaPage() {
                   </div>
                 ))}
 
-                <div className="col-span-2 rounded-lg bg-amber-50 p-2.5 text-xs sm:text-sm md:col-span-4">
-                  <b>Bonificação do mês passado ({data.semana.bonusMesPassado.referencia})</b>
-                  <div className="text-sm font-semibold text-amber-800 sm:text-base">
-                    {data.semana.bonusMesPassado.existe ? brl(data.semana.bonusMesPassado.valor) : "Não calculada"}
-                    <span className="ml-2 text-xs font-normal text-slate-600">
-                      {data.semana.bonusMesPassado.existe
-                        ? data.semana.bonusMesPassado.pago
-                          ? `paga em ${dataBR(data.semana.bonusMesPassado.data)}`
-                          : "ainda não paga"
-                        : ""}
-                    </span>
+                {/* SÓCIOS: total e quanto foi para cada um */}
+                <div className="rounded-lg bg-red-50 p-2.5 text-xs sm:text-sm">
+                  <b>Sócios</b>
+                  <div className="text-sm font-semibold text-red-700 sm:text-base">
+                    −{brl(data.semana.rodrigo + data.semana.rodrigoAulaCanto + data.semana.marlon)}
                   </div>
+                  <div className="text-[11px] text-slate-600">
+                    Rodrigo {brl(data.semana.rodrigo + data.semana.rodrigoAulaCanto)}
+                    {data.semana.rodrigoAulaCanto > 0 &&
+                      ` (inclui aula de canto ${brl(data.semana.rodrigoAulaCanto)})`}
+                  </div>
+                  <div className="text-[11px] text-slate-600">Marlon {brl(data.semana.marlon)}</div>
+                  <div className="text-[10px] text-slate-500">já com reembolsos (ex.: gasolina)</div>
                 </div>
+
+                <div className="rounded-lg bg-red-50 p-2.5 text-xs sm:text-sm">
+                  <b>Despesas pagas</b>
+                  <div className="text-sm font-semibold text-red-700 sm:text-base">
+                    −{brl(data.semana.despesas)}
+                  </div>
+                  <div className="text-[11px] text-slate-500">gastos dos eventos da semana</div>
+                </div>
+
+                {data.semana.bonus > 0 && (
+                  <div className="rounded-lg bg-amber-50 p-2.5 text-xs sm:text-sm">
+                    <b>Bonificação paga</b>
+                    <div className="text-sm font-semibold text-amber-800 sm:text-base">
+                      −{brl(data.semana.bonus)}
+                    </div>
+                    <div className="text-[11px] text-slate-500">paga nesta semana</div>
+                  </div>
+                )}
               </div>
             </section>
 
-            {/* EVENTOS */}
+            {/* RECEBIMENTOS DE EVENTOS DA SEMANA */}
             <section className="mt-3 rounded-xl border bg-white p-3 shadow-sm sm:p-4">
-
               <h2 className="text-base font-bold sm:text-lg">Recebimentos de eventos</h2>
               <p className="text-sm text-slate-500">
-                Valores realmente recebidos desde {dataBR(data.startDate)}. Sinais e pagamentos
-                lançados na aba Eventos entram na data em que foram pagos; o resto, no fechamento.
+                O que entrou de eventos de {dataBR(ini)} a {dataBR(fim)}: sinais, pagamentos antecipados e o
+                recebido no fechamento. Mais recentes no topo.
               </p>
 
-              <div className="mt-3 overflow-x-auto">
-                {data.eventBreakdown.length === 0 ? (
+              <div className="mt-3">
+                {recebimentosSemana.length === 0 ? (
                   <div className="rounded-lg bg-slate-50 p-6 text-center text-sm text-slate-500">
-                    Nenhum recebimento de evento neste período.
+                    Nenhum recebimento de evento nesta semana.
                   </div>
                 ) : (
-                  <><div className="space-y-2 md:hidden">
-                    {data.eventBreakdown.map((e: AnyRow, i: number) => (
-                      <div key={`m-${e.event}-${e.date}-${i}`} className="rounded-lg border border-slate-200 p-3">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="font-semibold">{e.event}</div>
-                            <div className="text-xs text-slate-500">{dataBR(String(e.date || ""))}</div>
+                  <>
+                    <div className="space-y-2 md:hidden">
+                      {recebimentosVisiveis.map((m, i) => (
+                        <div key={`rm-${i}`} className="rounded-lg border border-slate-200 p-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="font-semibold">{m.descricao}</div>
+                              <div className="text-xs text-slate-500">Recebido em {dataBR(m.data)}</div>
+                            </div>
+                            <div className="shrink-0 font-bold text-green-700">+{brl(m.valor)}</div>
                           </div>
-                          <div className="shrink-0 font-bold text-green-700">{brl(e.received)}</div>
+                          {m.observacao && <div className="mt-1 text-xs text-slate-500">{m.observacao}</div>}
                         </div>
-                        <div className="mt-1 text-xs text-slate-500">
-                          Antes {brl(e.signals)} · No fechamento {brl(e.rest)}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  <table className="hidden w-full text-sm md:table">
-                    <thead>
-                      <tr className="border-b text-left">
-                        <th className="p-2">Evento</th>
-                        <th className="p-2">Data</th>
-                        <th className="p-2 text-right">Recebido antes</th>
-                        <th className="p-2 text-right">No fechamento</th>
-                        <th className="p-2 text-right">Entrou no caixa</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.eventBreakdown.map((e: AnyRow, i: number) => (
-                        <tr key={`${e.event}-${e.date}-${i}`} className="border-b">
-                          <td className="p-2">{e.event}</td>
-                          <td className="p-2">{dataBR(String(e.date || ""))}</td>
-                          <td className="p-2 text-right">{brl(e.signals)}</td>
-                          <td className="p-2 text-right">{brl(e.rest)}</td>
-                          <td className="p-2 text-right font-bold text-green-700">{brl(e.received)}</td>
-                        </tr>
                       ))}
-                    </tbody>
-                  </table></>
+                    </div>
+                    <table className="hidden w-full text-sm md:table">
+                      <thead>
+                        <tr className="border-b text-left">
+                          <th className="p-2">Recebido em</th>
+                          <th className="p-2">Evento</th>
+                          <th className="p-2">Tipo</th>
+                          <th className="p-2 text-right">Valor</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {recebimentosVisiveis.map((m, i) => (
+                          <tr key={`rt-${i}`} className="border-b last:border-0">
+                            <td className="whitespace-nowrap p-2">{dataBR(m.data)}</td>
+                            <td className="p-2 font-medium">{m.descricao}</td>
+                            <td className="p-2 text-slate-500">{m.observacao || "-"}</td>
+                            <td className="whitespace-nowrap p-2 text-right font-bold text-green-700">
+                              +{brl(m.valor)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <p className="mt-2 text-right text-sm">
+                      Total da semana:{" "}
+                      <b className="text-green-700">{brl(recebimentosSemana.reduce((s, m) => s + m.valor, 0))}</b>
+                    </p>
+                    {recebimentosSemana.length > EXTRATO_INICIAL && (
+                      <button
+                        onClick={() => setVerTodosRecebimentos((v) => !v)}
+                        className="mt-3 w-full rounded-lg border border-slate-300 bg-white py-2 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                      >
+                        {verTodosRecebimentos
+                          ? "Mostrar só os mais recentes"
+                          : `Ver tudo (${recebimentosSemana.length} recebimentos)`}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </section>
@@ -726,7 +825,7 @@ export default function CaixaPage() {
                 <div>
                   <h2 className="text-base font-bold sm:text-lg">Entradas e saídas</h2>
                   <p className="text-sm text-slate-500">
-                    Tudo o que entrou e saiu do caixa desde {dataBR(data.startDate)}.
+                    Tudo o que entrou e saiu do caixa de {dataBR(ini)} a {dataBR(fim)}. Mais recentes no topo.
                   </p>
                 </div>
                 <button
@@ -746,7 +845,7 @@ export default function CaixaPage() {
                 <input
                   value={buscaExtrato}
                   onChange={(e) => setBuscaExtrato(e.target.value)}
-                  placeholder="Buscar: evento, músico, data (ex.: 30/11), valor..."
+                  placeholder="Buscar nesta semana: evento, músico, data, valor..."
                   className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
                 {buscaExtrato && (
@@ -762,7 +861,7 @@ export default function CaixaPage() {
               <div className="mt-3">
                 {extratoVisivel.length === 0 ? (
                   <div className="rounded-lg bg-slate-50 p-6 text-center text-sm text-slate-500">
-                    {termoExtrato ? "Nada encontrado nessa busca." : "Nenhuma movimentação no período."}
+                    {termoExtrato ? "Nada encontrado nessa busca." : "Nenhuma movimentação nesta semana."}
                   </div>
                 ) : (
                   <>

@@ -43,6 +43,18 @@ export function semanaParaFechar() {
   return dataISO(d);
 }
 
+/** Hoje (ISO): as abas abrem na semana em que estamos (terça a segunda). */
+export function semanaAtual() {
+  return dataISO(new Date());
+}
+
+/** Mesma data de referência deslocada em semanas (ex.: -1 = semana anterior). */
+export function moverSemana(iso: string, direcao: number) {
+  const d = new Date(`${iso}T12:00:00`);
+  d.setDate(d.getDate() + direcao * 7);
+  return dataISO(d);
+}
+
 /** Dia anterior (ISO). Usado para achar fechamentos antigos (segunda a domingo). */
 export function diaAnteriorISO(iso: string) {
   const d = new Date(`${iso}T12:00:00`);

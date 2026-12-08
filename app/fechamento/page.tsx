@@ -8,7 +8,7 @@ import {
   inicioDaSemana,
   fimDaSemana,
   quintaDaSemana,
-  semanaParaFechar,
+  semanaAtual,
   diaAnteriorISO,
 } from "@/lib/semana";
 import {
@@ -125,7 +125,7 @@ export default function FechamentoPage() {
   const hoje = new Date();
 
   const [semanaReferencia, setSemanaReferencia] = useState(
-    semanaParaFechar()
+    semanaAtual()
   );
 
   const [eventos, setEventos] = useState<Evento[]>([]);
@@ -481,7 +481,7 @@ export default function FechamentoPage() {
   }
 
   function voltarSemanaAtual() {
-    setSemanaReferencia(semanaParaFechar());
+    setSemanaReferencia(semanaAtual());
   }
 
   function marcarEvento(
@@ -1346,7 +1346,7 @@ export default function FechamentoPage() {
                 onClick={voltarSemanaAtual}
                 className="mt-1 text-xs font-semibold text-blue-600"
               >
-                Ir para a semana a fechar
+                Ir para a semana atual
               </button>
             </div>
 
@@ -2528,60 +2528,6 @@ export default function FechamentoPage() {
 
           </div>
 
-        </section>
-
-        {/* PAGAMENTO DA DISTRIBUIÇÃO */}
-
-        <section className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 shadow-sm sm:mb-6 sm:p-5">
-          <div className="mb-4">
-            <h2 className="text-lg font-bold text-slate-800">
-              Distribuição
-            </h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Rodrigo e Marlon são pagos ao salvar o fechamento, junto com os músicos.
-            </p>
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="rounded-xl border border-slate-200 bg-white p-3 sm:p-4">
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <p className="font-bold">Rodrigo</p>
-                  <p className="text-lg font-bold text-slate-800">
-                    {moeda(rodrigoTotal + (aulaCanto?.valor || 0))}
-                  </p>
-                  {detalheSocio(rodrigo, reembolsosRodrigo) && (
-                    <p className="text-xs text-slate-500">
-                      {detalheSocio(rodrigo, reembolsosRodrigo)}
-                    </p>
-                  )}
-                  {aulaCanto && (
-                    <p className="text-xs font-semibold text-amber-700">
-                      {moeda(rodrigoTotal)} da semana + {moeda(aulaCanto.valor)} aula de canto ({aulaCanto.mes})
-                    </p>
-                  )}
-                </div>
-
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-3 sm:p-4">
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <p className="font-bold">Marlon</p>
-                  <p className="text-lg font-bold text-slate-800">
-                    {moeda(marlonTotal)}
-                  </p>
-                  {detalheSocio(marlon, reembolsosMarlon) && (
-                    <p className="text-xs text-slate-500">
-                      {detalheSocio(marlon, reembolsosMarlon)}
-                    </p>
-                  )}
-                </div>
-
-              </div>
-            </div>
-          </div>
         </section>
 
         {/* SALVAR */}

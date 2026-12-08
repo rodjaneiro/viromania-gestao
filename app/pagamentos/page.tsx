@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { supabase } from "@/lib/supabase";
 import { calcularCaixa, semDuplicadosAutomaticos, aulaCantoDaSemana } from "@/lib/caixa";
-import { inicioDaSemana, fimDaSemana, semanaParaFechar, diaAnteriorISO } from "@/lib/semana";
+import { inicioDaSemana, fimDaSemana, semanaAtual, diaAnteriorISO } from "@/lib/semana";
 import { ajustesDaPessoa, somaAjustes, detalharPagamento } from "@/lib/despesas";
 import { bonificacoesDaSemana, nomeDoMes, type BonusDaSemana } from "@/lib/bonus";
 
@@ -294,7 +294,7 @@ export default function PagamentosPage() {
 
   const [semanaReferencia, setSemanaReferencia] =
 
-    useState(() => semanaParaFechar());
+    useState(() => semanaAtual());
 
 
 
