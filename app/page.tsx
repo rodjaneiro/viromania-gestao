@@ -14,13 +14,21 @@ const modulos = [
   { href: "/relatorios", titulo: "Relatórios", descricao: "Resultados e estatísticas", icon: "▥" },
 ];
 
+// Endereço da foto guardado no aparelho: ao abrir o app a foto certa já
+// aparece na hora, sem mostrar antes o logo padrão.
+const CHAVE_FOTO = "viromania_foto_banda";
+const FOTO_PADRAO = "/viromania-logo.png";
+
 export default function Home() {
-  const [foto, setFoto] = useState("/viromania-logo.png");
+  const [foto, setFoto] = useState<string | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [enviando, setEnviando] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    const salva = localStorage.getItem(CHAVE_FOTO);
+    if (salva) setFoto(salva);
+
     async function carregarConfiguracao() {
       const { data, error } = await supabase
         .from("band_settings")
@@ -28,8 +36,14 @@ export default function Home() {
         .eq("id", 1)
         .single();
 
-      if (!error && data?.logo_url) {
-        setFoto(`${data.logo_url}?v=${Date.now()}`);
+      if (!error) {
+        const atual = data?.logo_url ? String(data.logo_url) : FOTO_PADRAO;
+        if (atual !== salva) {
+          setFoto(atual);
+          localStorage.setItem(CHAVE_FOTO, atual);
+        }
+      } else if (!salva) {
+        setFoto(FOTO_PADRAO);
       }
 
       setCarregando(false);
@@ -55,13 +69,14 @@ export default function Home() {
       setEnviando(true);
 
       const extensao = file.name.split(".").pop()?.toLowerCase() || "jpg";
-      const caminho = `logo/banda-logo.${extensao}`;
+      // Nome novo a cada troca: todos os aparelhos pegam a foto nova na hora
+      const caminho = `logo/banda-logo-${Date.now()}.${extensao}`;
 
       const { error: uploadError } = await supabase.storage
         .from("band-assets")
         .upload(caminho, file, {
           upsert: true,
-          cacheControl: "3600",
+          cacheControl: "31536000",
           contentType: file.type,
         });
 
@@ -94,7 +109,8 @@ export default function Home() {
         throw updateError;
       }
 
-      setFoto(`${publicData.publicUrl}?v=${Date.now()}`);
+      setFoto(publicData.publicUrl);
+      localStorage.setItem(CHAVE_FOTO, publicData.publicUrl);
 
       alert("Foto da ViroMania atualizada com sucesso!");
     } catch (error) {
@@ -122,11 +138,13 @@ export default function Home() {
             title="Alterar foto"
             disabled={enviando}
           >
-            <img
-              src={foto}
-              alt="ViroMania"
-              className="h-full w-full object-cover"
-            />
+            {foto && (
+              <img
+                src={foto}
+                alt="ViroMania"
+                className="h-full w-full object-cover"
+              />
+            )}
 
             <span className="absolute inset-0 hidden items-center justify-center bg-black/40 text-xs font-bold text-white group-hover:flex">
               {enviando ? "Enviando..." : "Alterar"}
