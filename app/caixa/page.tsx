@@ -53,6 +53,13 @@ export default function CaixaPage() {
   const [data, setData] = useState<AnyRow | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [buscaExtrato, setBuscaExtrato] = useState("");
+  // Período das "Entradas e saídas": semana do topo, um dia, um mês, um ano ou tudo
+  const [periodo, setPeriodo] = useState<"semana" | "dia" | "mes" | "ano" | "tudo">("semana");
+  const [diaEscolhido, setDiaEscolhido] = useState(() => iso(new Date()));
+  const [mesEscolhido, setMesEscolhido] = useState(() => iso(new Date()).slice(0, 7));
+  const [anoEscolhido, setAnoEscolhido] = useState(() => String(new Date().getFullYear()));
+  // A busca procura em todo o histórico (ou só no período, se a pessoa preferir)
+  const [buscaSoNoPeriodo, setBuscaSoNoPeriodo] = useState(false);
   const [verTudoExtrato, setVerTudoExtrato] = useState(false);
   const [verTodosRecebimentos, setVerTodosRecebimentos] = useState(false);
 
@@ -227,17 +234,51 @@ export default function CaixaPage() {
   const extratoSemana: Movimento[] = ((data?.extrato || []) as Movimento[])
     .filter((m) => m.data >= ini && m.data <= fim)
     .sort((a, b) => b.data.localeCompare(a.data));
+  const extratoTodo: Movimento[] = ((data?.extrato || []) as Movimento[])
+    .filter((m) => m.data && !m.data.startsWith("1900"))
+    .sort((a, b) => b.data.localeCompare(a.data));
+  const noPeriodo = (d: string) =>
+    periodo === "semana"
+      ? d >= ini && d <= fim
+      : periodo === "dia"
+        ? d.slice(0, 10) === diaEscolhido
+        : periodo === "mes"
+          ? d.slice(0, 7) === mesEscolhido
+          : periodo === "ano"
+            ? d.slice(0, 4) === anoEscolhido
+            : true;
+  const extratoPeriodo = extratoTodo.filter((m) => noPeriodo(m.data));
+  const anosComMovimento = Array.from(
+    new Set([String(new Date().getFullYear()), ...extratoTodo.map((m) => m.data.slice(0, 4))])
+  ).sort((a, b) => b.localeCompare(a));
+  const nomePeriodo =
+    periodo === "semana"
+      ? `de ${dataBR(ini)} a ${dataBR(fim)}`
+      : periodo === "dia"
+        ? `no dia ${dataBR(diaEscolhido)}`
+        : periodo === "mes"
+          ? `em ${new Date(`${mesEscolhido}-15T12:00:00`).toLocaleDateString("pt-BR", { month: "long", year: "numeric" })}`
+          : periodo === "ano"
+            ? `em ${anoEscolhido}`
+            : "em todo o histórico";
+
   const termoExtrato = buscaExtrato.trim().toLowerCase();
-  const extratoFiltrado: Movimento[] = extratoSemana.filter(
+  // Busca: por padrão procura em TODO o histórico, para achar quando foi feita
+  const baseBusca = termoExtrato && !buscaSoNoPeriodo ? extratoTodo : extratoPeriodo;
+  const extratoFiltrado: Movimento[] = baseBusca.filter(
     (m) =>
       !termoExtrato ||
-      [dataBR(m.data), m.tipo, m.descricao, m.observacao, brl(m.valor)]
+      [dataBR(m.data), m.tipo, m.descricao, m.observacao, brl(m.valor), String(m.valor).replace(".", ",")]
         .join(" ")
         .toLowerCase()
         .includes(termoExtrato)
   );
   const extratoVisivel =
     verTudoExtrato || termoExtrato ? extratoFiltrado : extratoFiltrado.slice(0, EXTRATO_INICIAL);
+  const totalEntradas = extratoFiltrado.filter((m) => m.tipo === "Entrada").reduce((s, m) => s + m.valor, 0);
+  const totalSaidas = extratoFiltrado.filter((m) => m.tipo !== "Entrada").reduce((s, m) => s + m.valor, 0);
+  const diaDaSemana = (d: string) =>
+    new Date(`${d.slice(0, 10)}T12:00:00`).toLocaleDateString("pt-BR", { weekday: "short" }).replace(".", "");
 
   // Recebimentos de eventos que entraram nesta semana (sinal, pagamento ou fechamento)
   const recebimentosSemana = extratoSemana.filter(
@@ -825,7 +866,9 @@ export default function CaixaPage() {
                 <div>
                   <h2 className="text-base font-bold sm:text-lg">Entradas e saídas</h2>
                   <p className="text-sm text-slate-500">
-                    Tudo o que entrou e saiu do caixa de {dataBR(ini)} a {dataBR(fim)}. Mais recentes no topo.
+                    {termoExtrato
+                      ? `Resultado da busca ${buscaSoNoPeriodo ? nomePeriodo : "em todo o histórico"}. Mais recentes no topo.`
+                      : `Tudo o que entrou e saiu do caixa ${nomePeriodo}. Mais recentes no topo.`}
                   </p>
                 </div>
                 <button
@@ -841,11 +884,97 @@ export default function CaixaPage() {
                 </button>
               </div>
 
+              {/* PERÍODO: semana, dia, mês, ano ou tudo */}
+              <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <p className="mb-2 text-xs font-semibold uppercase text-slate-500">Ver movimentações de</p>
+                <div className="grid grid-cols-5 gap-1">
+                  {(
+                    [
+                      ["semana", "Semana"],
+                      ["dia", "Dia"],
+                      ["mes", "Mês"],
+                      ["ano", "Ano"],
+                      ["tudo", "Tudo"],
+                    ] as const
+                  ).map(([id, rotulo]) => (
+                    <button
+                      key={id}
+                      onClick={() => {
+                        setPeriodo(id);
+                        setVerTudoExtrato(false);
+                      }}
+                      className={`rounded-lg px-1 py-2 text-xs font-bold sm:text-sm ${
+                        periodo === id ? "bg-slate-900 text-white" : "border border-slate-300 bg-white text-slate-700"
+                      }`}
+                    >
+                      {rotulo}
+                    </button>
+                  ))}
+                </div>
+                {periodo === "semana" && (
+                  <p className="mt-2 text-xs text-slate-500">
+                    A semana escolhida lá em cima ({dataBR(ini)} a {dataBR(fim)}).
+                  </p>
+                )}
+                {periodo === "dia" && (
+                  <input
+                    type="date"
+                    value={diaEscolhido}
+                    onChange={(e) => e.target.value && setDiaEscolhido(e.target.value)}
+                    className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  />
+                )}
+                {periodo === "mes" && (
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <select
+                      value={mesEscolhido.slice(5, 7)}
+                      onChange={(e) => setMesEscolhido(`${mesEscolhido.slice(0, 4)}-${e.target.value}`)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    >
+                      {Array.from({ length: 12 }, (_, i) => {
+                        const mm = String(i + 1).padStart(2, "0");
+                        const nome = new Date(`2026-${mm}-15T12:00:00`).toLocaleDateString("pt-BR", { month: "long" });
+                        return (
+                          <option key={mm} value={mm}>
+                            {nome.charAt(0).toUpperCase() + nome.slice(1)}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    <select
+                      value={mesEscolhido.slice(0, 4)}
+                      onChange={(e) => setMesEscolhido(`${e.target.value}-${mesEscolhido.slice(5, 7)}`)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    >
+                      {anosComMovimento.map((a) => (
+                        <option key={a} value={a}>
+                          {a}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {periodo === "ano" && (
+                  <select
+                    value={anoEscolhido}
+                    onChange={(e) => setAnoEscolhido(e.target.value)}
+                    className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    {anosComMovimento.map((a) => (
+                      <option key={a} value={a}>
+                        {a}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {/* BUSCA */}
               <div className="mt-3 flex gap-2">
                 <input
                   value={buscaExtrato}
                   onChange={(e) => setBuscaExtrato(e.target.value)}
-                  placeholder="Buscar nesta semana: evento, músico, data, valor..."
+                  placeholder="🔍 Buscar movimentação: descrição, evento, músico, valor, data..."
                   className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
                 {buscaExtrato && (
@@ -857,11 +986,42 @@ export default function CaixaPage() {
                   </button>
                 )}
               </div>
+              {termoExtrato && (
+                <label className="mt-2 flex items-center gap-2 text-xs text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={buscaSoNoPeriodo}
+                    onChange={(e) => setBuscaSoNoPeriodo(e.target.checked)}
+                  />
+                  Buscar só no período escolhido ({nomePeriodo}). Desmarcado, procura em todo o histórico.
+                </label>
+              )}
+
+              {/* TOTAIS DO QUE ESTÁ NA LISTA */}
+              {extratoFiltrado.length > 0 && (
+                <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs sm:text-sm">
+                  <div className="rounded-lg bg-green-50 p-2">
+                    <div className="text-slate-500">Entradas</div>
+                    <b className="text-green-700">+{brl(totalEntradas)}</b>
+                  </div>
+                  <div className="rounded-lg bg-red-50 p-2">
+                    <div className="text-slate-500">Saídas</div>
+                    <b className="text-red-700">−{brl(totalSaidas)}</b>
+                  </div>
+                  <div className="rounded-lg bg-slate-100 p-2">
+                    <div className="text-slate-500">Resultado</div>
+                    <b className={totalEntradas - totalSaidas >= 0 ? "text-green-700" : "text-red-700"}>
+                      {totalEntradas - totalSaidas >= 0 ? "+" : "−"}
+                      {brl(Math.abs(totalEntradas - totalSaidas))}
+                    </b>
+                  </div>
+                </div>
+              )}
 
               <div className="mt-3">
                 {extratoVisivel.length === 0 ? (
                   <div className="rounded-lg bg-slate-50 p-6 text-center text-sm text-slate-500">
-                    {termoExtrato ? "Nada encontrado nessa busca." : "Nenhuma movimentação nesta semana."}
+                    {termoExtrato ? "Nada encontrado nessa busca." : `Nenhuma movimentação ${nomePeriodo}.`}
                   </div>
                 ) : (
                   <>
@@ -874,7 +1034,7 @@ export default function CaixaPage() {
                               <div className="min-w-0">
                                 <div className="font-semibold">{m.descricao}</div>
                                 <div className="text-xs text-slate-500">
-                                  {dataBR(m.data)} · {m.tipo}
+                                  📅 {diaDaSemana(m.data)}, {dataBR(m.data)} · {m.tipo}
                                 </div>
                               </div>
                               <div className={`shrink-0 font-bold ${entrada ? "text-green-700" : "text-red-700"}`}>
@@ -902,7 +1062,9 @@ export default function CaixaPage() {
                           const entrada = m.tipo === "Entrada";
                           return (
                             <tr key={`t-${i}`} className="border-b last:border-0">
-                              <td className="whitespace-nowrap p-2">{dataBR(m.data)}</td>
+                              <td className="whitespace-nowrap p-2">
+                                {dataBR(m.data)} <span className="text-xs text-slate-400">{diaDaSemana(m.data)}</span>
+                              </td>
                               <td className="p-2">
                                 <span
                                   className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ${
