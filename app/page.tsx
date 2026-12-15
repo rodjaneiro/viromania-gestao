@@ -12,6 +12,7 @@ const modulos = [
   { href: "/musicos", titulo: "Músicos", descricao: "Cadastro e controle", icon: "♟" },
   { href: "/bonificacoes", titulo: "Bonificação", descricao: "Controle de benefícios", icon: "★" },
   { href: "/relatorios", titulo: "Relatórios", descricao: "Resultados e estatísticas", icon: "▥" },
+  { href: "/lembretes", titulo: "Lembretes", descricao: "Avisos no celular", icon: "🔔" },
 ];
 
 // Endereço da foto guardado no aparelho: ao abrir o app a foto certa já

@@ -37,6 +37,9 @@ export async function middleware(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
 
+  // Envio dos lembretes: quem chama é o banco (com segredo), sem login
+  if (pathname === "/api/lembretes/enviar") return response;
+
   if (!user && pathname !== "/login") {
     return NextResponse.redirect(new URL("/login", request.url));
   }
@@ -50,6 +53,6 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico).*)",
+    "/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|sw.js|icons/|viromania-logo.png).*)",
   ],
 };
