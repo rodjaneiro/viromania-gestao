@@ -2082,7 +2082,7 @@ export default function FechamentoPage() {
                               </div>
 
                               {disponiveis.length === 0 ? (
-                                <p className="text-sm text-slate-600">Todos os músicos já estão neste evento.</p>
+                                <p className="text-sm text-slate-600">{musicos.length === 0 ? "Nenhum músico cadastrado ainda. Cadastre abaixo." : "Todos os músicos já estão neste evento."}</p>
                               ) : (
                                 <div className="flex flex-wrap gap-2">
                                   {disponiveis.map((m) => {
