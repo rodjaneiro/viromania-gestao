@@ -28,7 +28,12 @@ type Evento = {
   event_date: string;
   location: string | null;
   status: string;
+  expected_amount?: number | null;
 };
+
+// Evento sem receita gravada (ex.: alguns Lapa): a tela mostra uma receita
+// provisória com este prefixo no id, criada de verdade só ao salvar.
+const PREFIXO_RECEITA_NOVA = "novo-";
 
 type Receita = {
   id: string;
@@ -133,6 +138,10 @@ export default function FechamentoPage() {
   const [recebimentos, setRecebimentos] = useState<Recebimento[]>([]);
   // Valor recebido no fechamento (o restante, sem o sinal), por receita
   const [valoresFechamento, setValoresFechamento] = useState<Record<string, string>>({});
+  // Dia em que esse valor foi recebido (entra no caixa nessa data), por receita
+  const [datasFechamento, setDatasFechamento] = useState<Record<string, string>>({});
+  // Datas como vieram do banco: só o que o usuário mudar é regravado
+  const [datasOriginais, setDatasOriginais] = useState<Record<string, string>>({});
   // Cópias repetidas geradas pela sincronização antiga (apagadas ao salvar)
   const [duplicados, setDuplicados] = useState<Recebimento[]>([]);
   const [musicosEventos, setMusicosEventos] = useState<MusicoEvento[]>([]);
@@ -144,6 +153,13 @@ export default function FechamentoPage() {
   const [eventoAdicionandoMusico, setEventoAdicionandoMusico] = useState<string | null>(null);
   // Músicos marcados no "+ Adicionar músicos" do evento aberto
   const [musicosSelecionados, setMusicosSelecionados] = useState<string[]>([]);
+  // Cadastro rápido de músico novo, sem sair do fechamento
+  const [novoMusicoAberto, setNovoMusicoAberto] = useState(false);
+  const [novoMusicoNome, setNovoMusicoNome] = useState("");
+  const [novoMusicoCache, setNovoMusicoCache] = useState("");
+  const [novoMusicoTipo, setNovoMusicoTipo] = useState("Freelancer");
+  const [novoMusicoPix, setNovoMusicoPix] = useState("");
+  const [salvandoNovoMusico, setSalvandoNovoMusico] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -245,8 +261,25 @@ export default function FechamentoPage() {
 
         if (receitasError) throw receitasError;
 
-        setReceitas(
-          (receitasData || []).map((item) => ({
+        // Evento sem nenhuma receita (ex.: alguns Lapa): mostra uma receita
+        // provisória para dar para digitar o valor recebido aqui mesmo.
+        const comReceita = new Set((receitasData || []).map((r: any) => String(r.event_id)));
+        const provisorias: Receita[] = eventosLista
+          .filter((e: any) => !comReceita.has(String(e.id)))
+          .map((e: any) => ({
+            id: `${PREFIXO_RECEITA_NOVA}${e.id}`,
+            event_id: String(e.id),
+            description: "Evento",
+            expected_amount: Number(e.expected_amount || 0),
+            actual_amount: 0,
+            confirmed: true,
+            status: "pendente",
+            expected_receipt_date: e.event_date,
+            actual_receipt_date: null,
+          }));
+
+        setReceitas([
+          ...(receitasData || []).map((item) => ({
             ...item,
             expected_amount: Number(
               item.expected_amount || 0
@@ -254,8 +287,9 @@ export default function FechamentoPage() {
             actual_amount: Number(
               item.actual_amount || 0
             ),
-          }))
-        );
+          })),
+          ...provisorias,
+        ]);
 
         const receitaIds = (receitasData || []).map((item) => item.id);
         if (receitaIds.length > 0) {
@@ -285,6 +319,7 @@ export default function FechamentoPage() {
 
           // Valor já lançado no fechamento = recebimentos (sem sinal) já recebidos
           const iniciais: Record<string, string> = {};
+          const datasIniciais: Record<string, string> = {};
           for (const receita of receitasData || []) {
             const parcelas = recebimentosLista.filter(
               (p) => p.event_revenue_id === String(receita.id)
@@ -307,12 +342,27 @@ export default function FechamentoPage() {
             }
 
             iniciais[String(receita.id)] = valor > 0 ? String(valor) : "";
+
+            // Data já gravada do valor recebido no fechamento
+            const dataGravada =
+              parcelas
+                .filter((p) => p.status === "recebido" && !isSinal(p.description))
+                .map((p) => p.actual_receipt_date)
+                .filter(Boolean)
+                .sort()
+                .at(-1) ||
+              (valor > 0 ? receita.actual_receipt_date : null);
+            if (dataGravada) datasIniciais[String(receita.id)] = String(dataGravada).slice(0, 10);
           }
           setValoresFechamento(iniciais);
+          setDatasFechamento(datasIniciais);
+          setDatasOriginais(datasIniciais);
         } else {
           setRecebimentos([]);
           setDuplicados([]);
           setValoresFechamento({});
+          setDatasFechamento({});
+          setDatasOriginais({});
         }
 
         const {
@@ -529,6 +579,13 @@ export default function FechamentoPage() {
   function alterarValorReceita(receita: Receita, valor: string) {
     setValoresFechamento((atual) => ({ ...atual, [receita.id]: valor }));
 
+    // Primeiro valor digitado: a data começa como hoje (pode trocar)
+    if (numeroBR(valor) > 0) {
+      setDatasFechamento((atual) =>
+        atual[receita.id] ? atual : { ...atual, [receita.id]: dataISO(new Date()) }
+      );
+    }
+
     // Digitou um valor: considera recebido
     if (numeroBR(valor) > 0 && receita.status !== "recebido") {
       setReceitas((atual) =>
@@ -545,6 +602,28 @@ export default function FechamentoPage() {
     }
 
     setMensagem('Valor alterado. Clique em "Salvar fechamento da semana" para gravar.');
+  }
+
+  function alterarDataReceita(receita: Receita, data: string) {
+    setDatasFechamento((atual) => ({ ...atual, [receita.id]: data }));
+    setMensagem('Data alterada. Clique em "Salvar fechamento da semana" para gravar.');
+  }
+
+  // Dias em que o sinal / pagamentos antecipados foram recebidos
+  function datasDoSinal(receitaId: string) {
+    return [
+      ...new Set(
+        recebimentos
+          .filter(
+            (p) =>
+              p.event_revenue_id === receitaId &&
+              p.status === "recebido" &&
+              isSinal(p.description) &&
+              p.actual_receipt_date
+          )
+          .map((p) => String(p.actual_receipt_date).slice(0, 10))
+      ),
+    ].sort();
   }
 
   // Sinal já recebido (entrou no caixa na data do pagamento)
@@ -629,6 +708,84 @@ export default function FechamentoPage() {
     setMensagem(
       `${novos.length} músico(s) adicionado(s). Confira os cachês e clique em "Salvar fechamento da semana" para gravar.`
     );
+  }
+
+  function fecharNovoMusico() {
+    setNovoMusicoAberto(false);
+    setNovoMusicoNome("");
+    setNovoMusicoCache("");
+    setNovoMusicoTipo("Freelancer");
+    setNovoMusicoPix("");
+  }
+
+  /**
+   * Cadastra um músico novo sem sair do fechamento: grava na tabela de
+   * músicos (aparece na aba Músicos) e já coloca no evento. O resto do
+   * fechamento que está na tela continua como estava.
+   */
+  async function cadastrarMusicoRapido(evento: Evento) {
+    const nome = novoMusicoNome.trim();
+    const cache = numeroBR(novoMusicoCache);
+    if (!nome) {
+      alert("Digite o nome do músico.");
+      return;
+    }
+    if (cache <= 0) {
+      alert("Digite o cachê do músico.");
+      return;
+    }
+    const repetido = musicos.find((m) => m.name.trim().toLowerCase() === nome.toLowerCase());
+    if (repetido) {
+      alert(`${repetido.name} já está cadastrado. Marque o nome dele na lista.`);
+      return;
+    }
+
+    try {
+      setSalvandoNovoMusico(true);
+      const { data, error } = await supabase
+        .from("musicians")
+        .insert({
+          name: nome,
+          type: novoMusicoTipo,
+          cache,
+          pix: novoMusicoPix.trim(),
+          active: true,
+        })
+        .select("id, name, active, cache")
+        .single();
+      if (error || !data) throw error || new Error("Músico não cadastrado.");
+
+      const novo: Musico = {
+        id: String(data.id),
+        name: data.name,
+        active: true,
+        cache: Number(data.cache || 0),
+      };
+      setMusicos((atual) =>
+        [...atual, novo].sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))
+      );
+      setMusicosEventos((atual) => [
+        ...atual,
+        {
+          id: "",
+          event_id: evento.id,
+          musician_id: novo.id,
+          musician_name: novo.name,
+          event_cache: Number(novo.cache || 0),
+          payment_status: "pendente",
+          payment_date: null,
+        },
+      ]);
+      fecharNovoMusico();
+      setMensagem(
+        `${novo.name} cadastrado na aba Músicos e colocado neste evento. Clique em "Salvar fechamento da semana" para gravar o fechamento.`
+      );
+    } catch (error: any) {
+      console.error(error);
+      alert("Erro ao cadastrar músico: " + (error?.message || "erro desconhecido"));
+    } finally {
+      setSalvandoNovoMusico(false);
+    }
   }
 
   /** Altera o cachê de um músico neste evento. */
@@ -789,11 +946,43 @@ export default function FechamentoPage() {
    *   são substituídas, evitando valores em dobro.
    * - actual_amount da receita = sinal + recebido no fechamento.
    */
-  async function salvarRecebimentoReceita(receita: Receita) {
+  async function salvarRecebimentoReceita(receitaTela: Receita) {
+    let receita = receitaTela;
+    // Data digitada/alterada na tela (vazia = manter a que já está gravada)
+    const dataNaTela = datasFechamento[receitaTela.id] || "";
+    const dataEscolhida =
+      dataNaTela && dataNaTela !== (datasOriginais[receitaTela.id] || "") ? dataNaTela : "";
+
+    // Evento que não tinha receita: cria agora, só se recebeu algum valor
+    if (receitaTela.id.startsWith(PREFIXO_RECEITA_NOVA)) {
+      if (
+        !receitaTela.confirmed ||
+        receitaTela.status !== "recebido" ||
+        restoDaReceita(receitaTela) <= 0
+      ) {
+        return;
+      }
+      const { data: criada, error } = await supabase
+        .from("event_revenues")
+        .insert({
+          event_id: receitaTela.event_id,
+          description: "Evento",
+          expected_amount: Number(receitaTela.expected_amount || 0),
+          actual_amount: 0,
+          confirmed: true,
+          status: "pendente",
+          expected_receipt_date: receitaTela.expected_receipt_date,
+        })
+        .select("id")
+        .single();
+      if (error || !criada) throw error || new Error("Receita do evento não criada.");
+      receita = { ...receitaTela, id: String(criada.id) };
+    }
+
     const parcelas = recebimentos.filter((p) => p.event_revenue_id === receita.id);
     const parcelasSemSinal = parcelas.filter((p) => !isSinal(p.description));
     const sinal = sinalDaReceita(receita.id);
-    const resto = restoDaReceita(receita);
+    const resto = restoDaReceita(receitaTela);
 
     // Remove cópias repetidas da sincronização antiga
     const idsDuplicados = duplicados
@@ -811,8 +1000,13 @@ export default function FechamentoPage() {
       const recebidasSemSinal = parcelasSemSinal.filter((p) => p.status === "recebido");
       const somaAtual = recebidasSemSinal.reduce((s, p) => s + p.actual_amount, 0);
       const pendentes = parcelasSemSinal.filter((p) => p.status !== "recebido");
+      const dataAtual =
+        recebidasSemSinal.map((p) => p.actual_receipt_date).filter(Boolean).sort().at(-1) || "";
       const precisaReescrever =
-        Math.abs(somaAtual - resto) > 0.009 || recebidasSemSinal.length > 1;
+        Math.abs(somaAtual - resto) > 0.009 ||
+        recebidasSemSinal.length > 1 ||
+        // Trocou só o dia em que recebeu
+        (resto > 0 && !!dataEscolhida && String(dataAtual).slice(0, 10) !== dataEscolhida);
 
       const idsApagar = precisaReescrever
         ? parcelasSemSinal.map((p) => p.id)
@@ -827,7 +1021,9 @@ export default function FechamentoPage() {
       }
 
       if (precisaReescrever && resto > 0) {
+        // Entra no caixa no dia em que foi recebido (campo "Data que recebeu")
         const dataRecebimento =
+          dataEscolhida ||
           recebidasSemSinal.map((p) => p.actual_receipt_date).filter(Boolean).sort().at(-1) ||
           dataISO(new Date());
 
@@ -865,7 +1061,9 @@ export default function FechamentoPage() {
         confirmed: receita.confirmed,
         status: statusFinal,
         actual_receipt_date:
-          receita.status === "recebido" ? receita.actual_receipt_date : null,
+          receita.status === "recebido"
+            ? (resto > 0 && dataEscolhida) || receita.actual_receipt_date
+            : null,
       })
       .eq("id", receita.id);
     if (error) throw error;
@@ -1645,11 +1843,12 @@ export default function FechamentoPage() {
                               </div>
                             ) : (
                               <>
-                                <div className="hidden grid-cols-[1.45fr_0.9fr_0.8fr_1.05fr_1fr_1fr] items-center gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500 lg:grid">
+                                <div className="hidden grid-cols-[1.2fr_0.8fr_0.9fr_1fr_1fr_0.95fr_0.95fr] items-center gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500 lg:grid">
                                   <div>Descrição</div>
                                   <div>Valor previsto</div>
                                   <div>Recebido antes</div>
-                                  <div>Recebido no fechamento</div>
+                                  <div>Valor que recebi</div>
+                                  <div>Data que recebi</div>
                                   <div>Aconteceu?</div>
                                   <div>Status</div>
                                 </div>
@@ -1660,7 +1859,7 @@ export default function FechamentoPage() {
                                       key={receita.id}
                                       className="p-3 hover:bg-slate-50/60 sm:p-4"
                                     >
-                                      <div className="grid gap-2 sm:gap-4 lg:grid-cols-[1.45fr_0.9fr_0.8fr_1.05fr_1fr_1fr] lg:items-center lg:gap-3">
+                                      <div className="grid gap-2 sm:gap-4 lg:grid-cols-[1.2fr_0.8fr_0.9fr_1fr_1fr_0.95fr_0.95fr] lg:items-center lg:gap-3">
                                         <div>
                                           <p className="font-bold text-slate-800">
                                             {receita.description}
@@ -1688,14 +1887,23 @@ export default function FechamentoPage() {
                                               ? moeda(sinalDaReceita(receita.id))
                                               : "Nada"}
                                           </p>
+                                          {sinalDaReceita(receita.id) > 0 && datasDoSinal(receita.id).length > 0 && (
+                                            <p className="text-[11px] text-slate-500">
+                                              em {datasDoSinal(receita.id).map(dataBR).join(", ")}
+                                            </p>
+                                          )}
                                         </div>
 
+                                        {/* Celular: valor e data lado a lado; computador: duas colunas */}
+                                        <div className="grid grid-cols-2 gap-2 lg:contents">
                                         <div>
                                           <span className="mb-1 block text-[10px] font-bold uppercase text-slate-500 lg:hidden">
-                                            Recebido no fechamento
+                                            Valor que recebi
                                           </span>
                                           <input
                                             type="number"
+                                            inputMode="decimal"
+                                            aria-label={`Valor que recebi de ${evento.name}`}
                                             step="0.01"
                                             value={valoresFechamento[receita.id] || ""}
                                             onChange={(e) =>
@@ -1708,6 +1916,21 @@ export default function FechamentoPage() {
                                             placeholder={`Falta ${moeda(Math.max(receita.expected_amount - sinalDaReceita(receita.id), 0))}`}
                                             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold outline-none focus:border-blue-500 disabled:bg-slate-100"
                                           />
+                                        </div>
+
+                                        <div>
+                                          <span className="mb-1 block text-[10px] font-bold uppercase text-slate-500 lg:hidden">
+                                            Data que recebi
+                                          </span>
+                                          <input
+                                            type="date"
+                                            aria-label={`Data que recebi de ${evento.name}`}
+                                            value={datasFechamento[receita.id] || ""}
+                                            onChange={(e) => alterarDataReceita(receita, e.target.value)}
+                                            disabled={!receita.confirmed || numeroBR(valoresFechamento[receita.id] || "") <= 0}
+                                            className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm font-semibold outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                          />
+                                        </div>
                                         </div>
 
                                         <div>
@@ -1781,13 +2004,17 @@ export default function FechamentoPage() {
                                         {receita.confirmed
                                           ? receita.status === "recebido"
                                             ? `Total recebido: ${moeda(recebidoDaReceita(receita))}${
-                                                sinalDaReceita(receita.id) > 0
-                                                  ? ` (antes ${moeda(sinalDaReceita(receita.id))} + fechamento ${moeda(restoDaReceita(receita))})`
+                                                sinalDaReceita(receita.id) > 0 && restoDaReceita(receita) > 0
+                                                  ? ` (sinal ${moeda(sinalDaReceita(receita.id))} + agora ${moeda(restoDaReceita(receita))})`
                                                   : ""
-                                              }. Entra no Caixa ao salvar o fechamento.`
+                                              }. Entra no Caixa${
+                                                restoDaReceita(receita) > 0 && datasFechamento[receita.id]
+                                                  ? ` em ${dataBR(datasFechamento[receita.id])}`
+                                                  : ""
+                                              } ao salvar o fechamento.`
                                             : sinalDaReceita(receita.id) > 0
-                                              ? `${moeda(sinalDaReceita(receita.id))} já recebido antes (está no Caixa). Digite só o que recebeu agora.`
-                                              : "Digite em \"Recebido no fechamento\" quanto você realmente recebeu."
+                                              ? `${moeda(sinalDaReceita(receita.id))} de sinal já recebido (está no Caixa). Digite em "Valor que recebi" só o que recebeu agora; ele soma com o sinal.`
+                                              : "Digite em \"Valor que recebi\" quanto você realmente recebeu e o dia em que recebeu."
                                           : "Receita marcada como não acontecida. Não entra no resultado da semana."}
                                       </div>
                                     </div>
@@ -1818,6 +2045,7 @@ export default function FechamentoPage() {
                                     : evento.id
                                 );
                                 setMusicosSelecionados([]);
+                                fecharNovoMusico();
                               }}
                               className="w-full rounded-lg bg-blue-100 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-200 sm:w-auto sm:px-4"
                             >
@@ -1878,6 +2106,81 @@ export default function FechamentoPage() {
                                       </button>
                                     );
                                   })}
+                                </div>
+                              )}
+
+                              {/* Músico que ainda não está cadastrado */}
+                              {!novoMusicoAberto ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setNovoMusicoAberto(true)}
+                                  className="mt-3 w-full rounded-lg border border-dashed border-blue-400 bg-white px-3 py-2 text-sm font-bold text-blue-700 hover:bg-blue-50 sm:w-auto"
+                                >
+                                  + Músico não está na lista? Cadastrar agora
+                                </button>
+                              ) : (
+                                <div className="mt-3 rounded-lg border border-blue-300 bg-white p-3">
+                                  <p className="mb-2 text-sm font-bold text-slate-800">
+                                    Cadastrar músico novo
+                                  </p>
+                                  <div className="grid gap-2 sm:grid-cols-[1.5fr_0.8fr_0.9fr_1.2fr]">
+                                    <input
+                                      type="text"
+                                      aria-label="Nome do músico novo"
+                                      placeholder="Nome do músico"
+                                      value={novoMusicoNome}
+                                      onChange={(e) => setNovoMusicoNome(e.target.value)}
+                                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                                    />
+                                    <input
+                                      type="number"
+                                      inputMode="decimal"
+                                      step="0.01"
+                                      min="0"
+                                      aria-label="Cachê do músico novo"
+                                      placeholder="Cachê R$"
+                                      value={novoMusicoCache}
+                                      onChange={(e) => setNovoMusicoCache(e.target.value)}
+                                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                                    />
+                                    <select
+                                      aria-label="Tipo do músico novo"
+                                      value={novoMusicoTipo}
+                                      onChange={(e) => setNovoMusicoTipo(e.target.value)}
+                                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                                    >
+                                      <option>Freelancer</option>
+                                      <option>Fixo</option>
+                                    </select>
+                                    <input
+                                      type="text"
+                                      aria-label="PIX do músico novo"
+                                      placeholder="PIX (opcional)"
+                                      value={novoMusicoPix}
+                                      onChange={(e) => setNovoMusicoPix(e.target.value)}
+                                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                                    />
+                                  </div>
+                                  <div className="mt-2 flex gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => cadastrarMusicoRapido(evento)}
+                                      disabled={salvandoNovoMusico}
+                                      className="flex-1 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50 sm:flex-none"
+                                    >
+                                      {salvandoNovoMusico ? "Cadastrando..." : "Cadastrar e colocar no evento"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={fecharNovoMusico}
+                                      className="rounded-lg bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-600"
+                                    >
+                                      Cancelar
+                                    </button>
+                                  </div>
+                                  <p className="mt-2 text-xs text-slate-500">
+                                    Ele também vai para a aba Músicos. O que você já fez no fechamento não se perde.
+                                  </p>
                                 </div>
                               )}
 
